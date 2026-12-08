@@ -1,6 +1,8 @@
 import pytest
 
+from conftest import JAVA_SKILLS
 from core import storage
+from core.matcher import MatchRules
 from scrapers import ScrapeContext, SearchOptions, google_jobs as g
 
 # Shapes copied from the live page (2026-12-08).
@@ -59,7 +61,8 @@ def test_source_name(via, company, label, expected):
 
 def test_card_prefilter(conn):
     card = g.parse_card(dict(RAW_CARD, lines=["Backend Engineer (Java)", "x", "y", "2 days ago"]))
-    ctx = ScrapeContext(engine=conn, opts=SearchOptions(days=3), seen=storage.SeenCache.load(conn))
+    ctx = ScrapeContext(engine=conn, opts=SearchOptions(days=3), seen=storage.SeenCache.load(conn),
+                        rules=MatchRules(skills=JAVA_SKILLS))
     assert g.card_skip_reason(ctx, card) is None
     assert g.card_skip_reason(ctx, dict(card, posted_text="5 days ago")) == "too old (5 days ago)"
     assert "excluded title" in g.card_skip_reason(ctx, dict(card, title="Senior Java Developer"))

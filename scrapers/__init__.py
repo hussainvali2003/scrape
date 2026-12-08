@@ -20,6 +20,7 @@ class SearchOptions:
     exp: int = 2
     location: str = "India"
     allow_intern: bool = False
+    strict_experience: bool = False      # only jobs that state a fitting experience range count
 
 
 @dataclass
@@ -60,10 +61,10 @@ class ScrapeContext:
         job["run_id"] = self.run_id
         if self.dry_run or self.engine is None:
             from core.matcher import is_relevant
-            relevant = is_relevant(job) and not self.seen.seen(job.get("job_url"), job.get("title"),
+            relevant = is_relevant(job, self.opts.strict_experience) and not self.seen.seen(job.get("job_url"), job.get("title"),
                                                                job.get("company"), job.get("job_key"))
         else:
-            relevant = save_evaluated(self.engine, job)
+            relevant = save_evaluated(self.engine, job, self.opts.strict_experience)
         self.seen.add(job)
         if relevant:
             self.saved += 1

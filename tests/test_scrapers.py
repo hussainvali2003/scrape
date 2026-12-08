@@ -1,11 +1,15 @@
 """Unit tests for the pure helpers of the LinkedIn / Naukri scrapers and main.py quota logic."""
+from conftest import JAVA_SKILLS
 from core import storage
+from core.matcher import MatchRules
 from main import next_quota
 from scrapers import ScrapeContext, SearchOptions, linkedin, naukri
 
 
 def make_ctx(engine, opts):
-    return ScrapeContext(engine=engine, opts=opts, seen=storage.SeenCache.load(engine))
+    """A Java-resume context (the starter profile treats Java titles as off-stack)."""
+    return ScrapeContext(engine=engine, opts=opts, seen=storage.SeenCache.load(engine),
+                         rules=MatchRules(skills=JAVA_SKILLS))
 
 
 # ------------------------------------------------------------------ LinkedIn
@@ -66,7 +70,10 @@ def test_naukri_card_prefilter(conn):
     ctx = make_ctx(conn, SearchOptions(exp=2))
     assert naukri.card_skip_reason(ctx, naukri_card()) is None
     assert naukri.card_skip_reason(ctx, naukri_card(experience="3-6 Yrs")) == "needs 3-6 Yrs"
-    assert naukri.card_skip_reason(ctx, naukri_card(experience="2-10 Yrs")) is None
+    assert naukri.card_skip_reason(ctx, naukri_card(experience="2-10 Yrs")) == "mid-senior range 2-10 Yrs"
+    assert naukri.card_skip_reason(ctx, naukri_card(experience="2-7 Yrs")) == "mid-senior range 2-7 Yrs"
+    for fits in ("0-2 Yrs", "1-3 Yrs", "2-4 Yrs", "1-4 Yrs", "2-5 Yrs", "0-10 Yrs"):
+        assert naukri.card_skip_reason(ctx, naukri_card(experience=fits)) is None, fits
     assert naukri.card_skip_reason(ctx, naukri_card(title="Python Developer")).startswith("off-stack")
     assert "excluded title" in naukri.card_skip_reason(ctx, naukri_card(title="Java Trainer"))
     assert "excluded title" in naukri.card_skip_reason(ctx, naukri_card(title="Walk-in Java Developer"))

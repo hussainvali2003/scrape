@@ -29,6 +29,8 @@
   .chip { display:inline-flex; align-items:center; gap:.35rem; padding:.22rem .3rem .22rem .6rem; border-radius:9999px; font-size:.8rem; margin:.15rem .2rem .15rem 0; }
   .chip button { width:1.1rem; height:1.1rem; border-radius:9999px; line-height:1; opacity:.6; }
   .chip button:hover { opacity:1; background:rgba(0,0,0,.08); }
+  .chips-compact .chip { font-size:.75rem; padding:.15rem .25rem .15rem .55rem; margin:.12rem .15rem .12rem 0; }
+  .link-btn { font-size:.75rem; color:#4f46e5; } .link-btn:hover { text-decoration:underline; }
   .w3 { background:#eef2ff; color:#3730a3; } .w2 { background:#f0f9ff; color:#075985; } .w1 { background:#f1f5f9; color:#475569; }
   .tag { display:inline-block; padding:.1rem .45rem; border-radius:.4rem; font-size:.72rem; font-weight:500; white-space:nowrap; }
   .tab { padding:.4rem .95rem; border-radius:9999px; font-size:.875rem; color:#475569; font-weight:500; }
@@ -106,6 +108,10 @@
       <button id="moreOptsBtn" class="text-xs text-slate-500 hover:text-slate-800 pb-2">⚙ More options</button>
       <button id="runBtn" class="btn btn-primary ml-auto">Find Jobs</button>
     </div>
+    <div id="noQueriesHint" class="hidden mt-3 p-3 rounded-lg bg-indigo-50 text-indigo-900 text-sm flex flex-wrap items-center gap-2">
+      <span>No job titles to search for yet. Upload your resume to detect them automatically, or type titles under <b>⚙ More options</b>.</span>
+      <button id="goSetup2" class="btn btn-primary !py-1 text-xs ml-auto">Go to Setup &amp; Resume →</button>
+    </div>
     <div id="moreOpts" class="hidden mt-4 pt-4 border-t border-slate-100 grid sm:grid-cols-4 gap-3">
       <label><span class="lbl">Max experience (yrs)</span><input id="sExp" type="number" min="0" max="30" class="field w-full"></label>
       <label><span class="lbl">Location</span><input id="sLoc" class="field w-full"></label>
@@ -179,11 +185,11 @@
 
 <!-- ============================== TAB: SETUP ============================== -->
 <section id="tab-setup" class="hidden space-y-5">
-  <div class="grid lg:grid-cols-2 gap-5">
+  <div class="grid lg:grid-cols-2 gap-5 items-start">
 
-    <!-- Card 1: resume -->
+    <!-- Left: resume + skills -->
     <div class="card p-5">
-      <h2 class="font-semibold text-slate-900">Your Resume</h2>
+      <h2 class="font-semibold text-slate-900">Your Resume &amp; Skills</h2>
       <p class="text-xs text-slate-500 mt-0.5">Jobs are ranked by the skills found in your resume.</p>
       <div id="resumeInfo" class="mt-4"></div>
       <div id="resumeSwitch" class="hidden mt-2 flex items-center gap-2 text-xs">
@@ -199,10 +205,11 @@
         <input type="checkbox" id="autoConfigure" checked> Auto-apply extracted job titles &amp; experience to search settings</label>
       <div id="suggested" class="hidden mt-3 p-3 bg-indigo-50 rounded-lg text-xs"></div>
 
-      <div class="mt-5">
+      <div class="mt-5 pt-4 border-t border-slate-100">
         <div class="flex items-baseline justify-between"><span class="lbl !mb-0">Skills used for matching</span>
-          <span class="text-[11px] text-slate-400">top 2 decide Strong / Good fit</span></div>
-        <div id="skillChips" class="mt-2"></div>
+          <span class="text-[11px] text-slate-400">Core skills decide Strong / Good fit</span></div>
+        <div id="skillChips" class="mt-2 chips-compact"></div>
+        <button id="skillsToggle" class="link-btn hidden mt-1"></button>
         <div class="flex gap-2 mt-2">
           <input id="newSkill" class="field flex-1" placeholder="e.g. Kubernetes">
           <select id="newSkillWeight" class="field"><option value="3">Core</option><option value="2" selected>Secondary</option><option value="1">Tool</option></select>
@@ -211,12 +218,13 @@
       </div>
     </div>
 
-    <!-- Card 2: search preferences -->
+    <!-- Right: search preferences + browser accounts -->
+    <div class="space-y-5">
     <div class="card p-5">
       <h2 class="font-semibold text-slate-900">Search Preferences</h2>
       <p class="text-xs text-slate-500 mt-0.5">Defaults for every search. You can still change them per run on the Jobs tab.</p>
       <div class="mt-4"><span class="lbl">Target job titles</span>
-        <div id="queryChips"></div>
+        <div id="queryChips" class="chips-compact"></div>
         <div class="flex gap-2 mt-2"><input id="newQuery" class="field flex-1" placeholder="e.g. Backend Developer">
           <button id="addQuery" class="btn btn-ghost">+ Add</button></div></div>
       <div class="grid grid-cols-2 gap-3 mt-4">
@@ -232,17 +240,19 @@
           <label class="pill-toggle"><input type="checkbox" class="csrc sr-only" value="naukri"><span>Naukri</span></label>
           <label class="pill-toggle"><input type="checkbox" class="csrc sr-only" value="google"><span>Google Jobs</span></label>
         </div></div>
+      <label class="mt-4 flex items-start gap-2 text-sm text-slate-700">
+        <input type="checkbox" id="cStrict" class="mt-0.5">
+        <span>Strict experience match<span class="block text-xs text-slate-400">Hide jobs where the experience requirement is not stated.</span></span></label>
       <button id="saveSearch" class="btn btn-primary mt-5">Save preferences</button>
     </div>
-  </div>
 
-  <!-- Browser accounts -->
-  <div class="card p-4 flex flex-wrap items-center gap-3">
-    <div class="flex-1 min-w-[260px]">
-      <div class="font-medium text-slate-900">Browser Accounts</div>
+    <!-- Browser accounts -->
+    <div class="card p-5">
+      <div class="font-semibold text-slate-900">Browser Accounts</div>
       <div id="signInStatus" class="text-xs text-slate-500 mt-0.5">Sign in to LinkedIn (needed) and Naukri (optional) once; the browser remembers you for future searches.</div>
+      <button id="signInBtn" class="btn btn-ghost mt-3">Open Browser to Sign In (LinkedIn / Naukri)</button>
     </div>
-    <button id="signInBtn" class="btn btn-ghost">Open Browser to Sign In (LinkedIn / Naukri)</button>
+    </div>
   </div>
 
   <!-- Advanced -->
@@ -347,6 +357,7 @@ function showTab(name) {
 }
 $$(".tab").forEach(b => b.onclick = () => showTab(b.dataset.tab));
 $("#goSetup").onclick = () => showTab("setup");
+$("#goSetup2").onclick = () => showTab("setup");
 
 // ------------------------------------------------------------------ jobs: meta + list
 function filters() {
@@ -485,7 +496,16 @@ function setRunning(running) {
   b.textContent = running ? "■ Stop" : "Find Jobs";
   b.className = `btn ml-auto ${running ? "btn-danger" : "btn-primary"}`;
   if (running) $("#progressBox").classList.remove("hidden");
+  updateRunAvailability();
 }
+function updateRunAvailability() {     // Find Jobs needs job titles: from the resume, Setup, or typed for this run
+  const saved = (state.config && state.config.search.queries || []).length > 0;
+  const missing = !state.running && state.config && !saved && !$("#sQueries").value.trim();
+  $("#runBtn").disabled = !!missing;
+  $("#runBtn").title = missing ? "Upload your resume (Setup & Resume) or add job titles first" : "";
+  $("#noQueriesHint").classList.toggle("hidden", !missing);
+}
+$("#sQueries").addEventListener("input", () => updateRunAvailability());
 function updateProgress(st) {
   const target = st.target || 0, saved = st.saved || 0;
   $("#progressBar").style.width = target ? `${Math.min(100, Math.round(saved / target * 100))}%` : "0%";
@@ -557,10 +577,10 @@ $("#runBtn").onclick = async () => {
 $("#logToggle").onclick = () => { const h = $("#log").classList.toggle("hidden"); $("#logToggle").textContent = h ? "Show log" : "Hide log"; };
 
 // ------------------------------------------------------------------ setup tab
-function chips(el, list, { render = x => x, cls = () => "w3", onChange } = {}) {
-  el.innerHTML = list.map((item, i) => `<span class="chip ${cls(item)}">${esc(render(item))}<button data-i="${i}" title="Remove">×</button></span>`).join("")
-    || '<span class="text-xs text-slate-400">None yet</span>';
-  el.querySelectorAll("button").forEach(b => b.onclick = () => { list.splice(+b.dataset.i, 1); chips(el, list, { render, cls, onChange }); onChange && onChange(); });
+function chips(el, list, { render = x => x, cls = () => "w3", onChange, empty = "None yet", limit = Infinity } = {}) {
+  el.innerHTML = list.map((item, i) => `<span class="chip ${cls(item)} ${i >= limit ? "hidden" : ""}">${esc(render(item))}<button data-i="${i}" title="Remove">×</button></span>`).join("")
+    || `<span class="text-xs text-slate-400">${empty}</span>`;
+  el.querySelectorAll("button").forEach(b => b.onclick = () => { list.splice(+b.dataset.i, 1); chips(el, list, { render, cls, onChange, empty, limit }); onChange && onChange(); });
 }
 async function saveConfig(key, value, label, reload = true) {
   try { await api(`/api/config/${key}`, jsonOpts("PUT", { value })); toast(`${label} saved`); if (reload) await loadConfig(); return true; }
@@ -570,12 +590,20 @@ const FILTERS = [["skip_title_keywords", "Excluded title keywords", "Titles with
   ["off_stack_keywords", "Off-stack keywords", "Skipped unless the title also names your own stack. Ignored when they match your skills."],
   ["ignored_google_boards", "Ignored Google Jobs boards", "Low-quality job boards to skip on Google Jobs."]];
 
+const SKILLS_SHOWN = 10;
 function renderSkills() {
-  chips($("#skillChips"), state.config.skills, { render: s => `${s.name} · ${WEIGHT[s.weight] || s.weight}`, cls: s => `w${s.weight}`,
-    onChange: () => saveConfig("skills", state.config.skills, "Skills", false) });
+  const skills = state.config.skills, limit = state.showAllSkills ? Infinity : SKILLS_SHOWN;
+  chips($("#skillChips"), skills, { render: s => `${s.name} · ${WEIGHT[s.weight] || s.weight}`, cls: s => `w${s.weight}`, limit,
+    empty: "Upload your resume PDF to auto-detect your skills.",
+    onChange: () => { renderSkills(); saveConfig("skills", skills, "Skills", false); } });
+  const toggle = $("#skillsToggle");
+  toggle.classList.toggle("hidden", skills.length <= SKILLS_SHOWN);
+  toggle.textContent = state.showAllSkills ? "Show fewer" : `Show all ${skills.length} skills`;
 }
+$("#skillsToggle").onclick = () => { state.showAllSkills = !state.showAllSkills; renderSkills(); };
 function renderQueries() {
-  chips($("#queryChips"), state.config.search.queries, { onChange: () => saveConfig("search", state.config.search, "Job titles") });
+  chips($("#queryChips"), state.config.search.queries, { empty: "Added automatically from your resume, or add your own below.",
+    onChange: () => saveConfig("search", state.config.search, "Job titles") });
 }
 async function loadConfig() {
   const c = await api("/api/config"); state.config = c;
@@ -584,12 +612,15 @@ async function loadConfig() {
       <span class="tag bg-emerald-100 text-emerald-700">Active</span><span class="font-medium text-slate-900 truncate">${esc(r.filename)}</span>
       <span class="text-xs text-slate-500">${r.experience_years != null ? `${r.experience_years} yrs experience · ` : ""}${r.skills.length} skills</span>
       <a class="text-xs text-indigo-600 hover:underline ml-auto" href="/api/resumes/${r.id}/download">Download</a></div>`
-    : '<div class="p-3 rounded-lg bg-amber-50 text-amber-800 text-xs">No resume yet. Upload one so jobs are matched to <b>your</b> skills (starter skills are used until then).</div>';
+    : `<div class="p-4 rounded-lg bg-indigo-50 text-indigo-900 text-sm"><div class="font-medium">Upload your resume PDF to auto-detect your skills and job titles</div>
+       <div class="text-xs text-indigo-700/80 mt-1">Nothing is pre-filled: your skills, target titles and experience all come from your resume. You can edit them afterwards.</div></div>`;
   renderSkills(); renderQueries(); loadResumeSwitcher().catch(() => {});
   const s = c.search;
   $("#cLoc").value = s.location; $("#cExp").value = s.max_experience_years; $("#cTotal").value = s.total_jobs;
   $("#cDays").value = String([1, 3, 7].includes(s.freshness_days) ? s.freshness_days : 1);
   $$(".csrc").forEach(x => x.checked = s.sources.includes(x.value));
+  $("#cStrict").checked = !!s.strict_experience;
+  updateRunAvailability();
   $("#filterEditors").innerHTML = FILTERS.map(([key, label, hint]) => `<div><span class="lbl !mb-0">${label}</span>
       <p class="text-[11px] text-slate-400 mb-1.5">${hint}</p><div id="fe-${key}"></div>
       <input data-key="${key}" class="feInput field w-full mt-1.5 text-xs" placeholder="Add a keyword and press Enter"></div>`).join("");
@@ -634,8 +665,9 @@ $("#addQuery").onclick = () => {
 $("#newQuery").onkeydown = (e) => { if (e.key === "Enter") $("#addQuery").click(); };
 $("#saveSearch").onclick = async () => {
   const ok = await saveConfig("search", { ...state.config.search, location: $("#cLoc").value.trim(), max_experience_years: +$("#cExp").value,
-    freshness_days: +$("#cDays").value, total_jobs: +$("#cTotal").value, sources: $$(".csrc:checked").map(x => x.value) }, "Preferences");
-  if (ok) applySearchDefaults();
+    freshness_days: +$("#cDays").value, total_jobs: +$("#cTotal").value, sources: $$(".csrc:checked").map(x => x.value),
+    strict_experience: $("#cStrict").checked }, "Preferences");
+  if (ok) { applySearchDefaults(); refilter(); loadMeta().catch(() => {}); }
 };
 
 // resume upload
@@ -691,7 +723,7 @@ async function applySearchDefaults() {
   const s = (state.config || await api("/api/config")).search;
   $("#sTotal").value = s.total_jobs; $("#sDays").value = String([1, 3, 7].includes(s.freshness_days) ? s.freshness_days : 1);
   $("#sExp").value = s.max_experience_years; $("#sLoc").value = s.location;
-  $("#sQueries").placeholder = `Saved titles: ${s.queries.join(", ")}`;
+  $("#sQueries").placeholder = s.queries.length ? `Saved titles: ${s.queries.join(", ")}` : "e.g. Java Developer, SAP SD Consultant";
   $$(".src").forEach(c => c.checked = s.sources.includes(c.value));
 }
 (async function init() {

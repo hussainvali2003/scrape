@@ -73,7 +73,8 @@ def test_off_stack_follows_your_resume():
     assert title_skip_reason("Django Backend Engineer", rules=python) is None
     assert title_skip_reason("Node.js Developer", rules=python).startswith("off-stack")
     assert title_skip_reason("Python Developer", rules=JAVA).startswith("off-stack")
-    assert title_skip_reason("Java Developer", rules=python) is None              # not in the off-stack list
+    assert title_skip_reason("Java Developer", rules=python).startswith("off-stack")   # Java is not your stack
+    assert title_skip_reason("Java Developer", rules=JAVA) is None
 
 
 def test_custom_skills_drive_matching():

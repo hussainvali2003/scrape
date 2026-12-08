@@ -171,14 +171,20 @@ def highlight_segments(text, rules):
     return segments
 
 
-def _filters(date_: str, source: str, fit: str, status: str, q: str, view: str):
-    return {"date": date_, "source": source, "fit": fit, "status": status, "q": q, "view": view}
+def _filters(date_: str, source: str, fit: str, status: str, q: str, view: str, strict: bool = False):
+    return {"date": date_, "source": source, "fit": fit, "status": status, "q": q, "view": view,
+            "strict": strict}
+
+
+def _strict(eng):
+    """The "Strict experience" search setting."""
+    return bool((storage.get_config(eng, "search", {}) or {}).get("strict_experience"))
 
 
 def _validate_config(key, value):
     if key == "skills":
-        if not isinstance(value, list) or not value:
-            raise ValueError("skills must be a non-empty list")
+        if not isinstance(value, list):
+            raise ValueError("skills must be a list")
         for skill in value:
             if not isinstance(skill, dict) or not str(skill.get("name", "")).strip():
                 raise ValueError("each skill needs a name")
@@ -198,14 +204,18 @@ def _validate_config(key, value):
         # resolve_params treats empty values as "use the default", so check the saved defaults directly
         if not [s for s in value.get("sources") or [] if s in runner.SOURCES]:
             raise ValueError("Select at least one source")
-        if not [q for q in value.get("queries") or [] if str(q).strip()]:
-            raise ValueError("Add at least one search query")
+        # queries may be empty until a resume is uploaded; Find Jobs asks for them (resolve_params)
+        if not isinstance(value.get("queries", []), list):
+            raise ValueError("queries must be a list")
+        if not isinstance(value.get("strict_experience", False), bool):
+            raise ValueError("strict_experience must be true or false")
         for name in ("total_jobs", "freshness_days", "max_experience_years"):
             if not isinstance(value.get(name), int) or value[name] < (0 if name == "max_experience_years" else 1):
                 raise ValueError(f"{name} must be a whole number")
-        runner.resolve_params(None, {k: value.get(k2) for k, k2 in (
-            ("sources", "sources"), ("queries", "queries"), ("total", "total_jobs"),
-            ("days", "freshness_days"), ("exp", "max_experience_years"), ("location", "location"))})
+        checked = {k: value.get(k2) for k, k2 in (
+            ("sources", "sources"), ("total", "total_jobs"), ("days", "freshness_days"),
+            ("exp", "max_experience_years"), ("location", "location"))}
+        runner.resolve_params(None, {**checked, "queries": ["(checked at Find Jobs)"]})
     return value
 
 
@@ -256,7 +266,8 @@ def create_app(db_url=None, manager=None, upload_dir=None):
     def list_jobs(date: str = Query("all"), source: str = "", fit: str = "", status: str = "",
                   q: str = "", view: str = "actionable", page: int = 1, page_size: int = storage.PAGE_SIZE):
         try:
-            return storage.query_jobs(engine(), _filters(date, source, fit, status, q, view), page, page_size)
+            eng = engine()
+            return storage.query_jobs(eng, _filters(date, source, fit, status, q, view, _strict(eng)), page, page_size)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
 
@@ -284,13 +295,15 @@ def create_app(db_url=None, manager=None, upload_dir=None):
         eng = engine()
         return {"kpis": storage.kpis(eng), "sources": storage.list_sources(eng),
                 "dates": storage.list_dates(eng), "today": date.today().isoformat(), "db": db.describe(eng),
-                "has_resume": storage.active_resume(eng) is not None}
+                "has_resume": storage.active_resume(eng) is not None,
+                "has_queries": bool((storage.get_config(eng, "search", {}) or {}).get("queries"))}
 
     @app.get("/api/export")
     def export(date: str = Query("all"), source: str = "", fit: str = "", status: str = "", q: str = "",
                view: str = "actionable"):
         try:
-            data, rows = storage.export_excel_bytes(engine(), _filters(date, source, fit, status, q, view))
+            eng = engine()
+            data, rows = storage.export_excel_bytes(eng, _filters(date, source, fit, status, q, view, _strict(eng)))
         except ValueError as exc:
             raise HTTPException(400, str(exc))
         name = f"jobs_{datetime.now():%Y%m%d_%H%M}.xlsx"

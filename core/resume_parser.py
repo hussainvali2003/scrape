@@ -10,6 +10,7 @@ parse_resume(path) -> {
 """
 
 import json
+import math
 import os
 import re
 from datetime import date, datetime
@@ -231,6 +232,25 @@ _OTHER_HEADING = re.compile(
 _BULLETS = "•·▪●◦■□➢►▸✓✔➤-*–"
 _JUNK_ITEMS = {"etc", "skills", "tools", "others", "other", "and more", "languages", "frameworks", "databases",
                "technologies", "soft skills", "technical skills", "na", "n/a"}
+# Generic words that say nothing about a skill: never stored as a skill on their own, and stripped
+# from the front of items ("Basic knowledge of Visio" -> "Visio").
+STOP_WORDS = {
+    "a", "an", "and", "or", "the", "of", "in", "on", "with", "for", "to", "as", "at", "by", "using", "via",
+    "basic", "basics", "good", "strong", "excellent", "great", "solid", "sound", "deep", "advanced",
+    "intermediate", "beginner", "expert", "proficient", "proficiency", "familiar", "familiarity",
+    "knowledge", "understanding", "experience", "experienced", "exposure", "hands-on", "hands", "working",
+    "work", "skills", "skill", "ability", "abilities", "concepts", "concept", "fundamentals", "various",
+    "other", "others", "etc", "including", "like", "such", "also", "well", "very", "high", "level",
+    "communication", "teamwork", "team", "player", "leadership", "management", "problem", "solving",
+    "learning", "quick", "learner", "hardworking", "motivated", "self", "time", "attitude", "positive",
+}
+# Qualifier words trimmed from either end of an item (never real skill words like "Management").
+_QUALIFIERS = {
+    "a", "an", "and", "or", "the", "of", "in", "on", "with", "for", "using", "basic", "basics", "good",
+    "strong", "excellent", "solid", "sound", "deep", "advanced", "intermediate", "beginner", "expert",
+    "proficient", "proficiency", "familiar", "familiarity", "knowledge", "understanding", "experience",
+    "experienced", "exposure", "hands-on", "working", "concepts", "fundamentals", "skills", "etc",
+}
 
 
 # ============================================================
@@ -349,7 +369,12 @@ def _section_lines(text):
 def _clean_item(item):
     item = item.strip().strip(_BULLETS + " .:;").strip()
     item = re.sub(r"\s+", " ", item)
-    return item
+    words = item.split()
+    while words and words[0].lower().strip(".,:") in _QUALIFIERS:     # "Good knowledge of Visio" -> "Visio"
+        words.pop(0)
+    while words and words[-1].lower().strip(".,:") in _QUALIFIERS:    # "Visio basics" -> "Visio"
+        words.pop()
+    return " ".join(words)
 
 
 def extract_section_skills(text, known_skills=()):
@@ -367,6 +392,8 @@ def extract_section_skills(text, known_skills=()):
                 continue
             if item.lower() in _JUNK_ITEMS or item.lower() in known or re.search(r"\d{4}", item):
                 continue
+            if all(word.lower() in STOP_WORDS for word in re.split(r"[\s\-/]+", item) if word):
+                continue
             if words[0][0].islower() and len(words) > 2:                    # a sentence fragment
                 continue
             if any(regex.search(item) for _, regex, _ in _LEXICON_REGEX):   # lexicon already covers it
@@ -378,24 +405,149 @@ def extract_section_skills(text, known_skills=()):
     return skills
 
 
-def extract_skills(text):
-    """Lexicon skills + custom Skills-section items, most important first (weight, then first appearance)."""
+MAX_SKILLS = 15
+
+# Generic practices / soft phrases: never auto-extracted as matching skills (they match any JD).
+NOISE_SKILLS = {"Agile / Scrum", "Stakeholder Management", "DSA", "Defect Tracking"}
+_NOISE_ITEM = re.compile(
+    r"\b(?:reviews?|optimi[sz]ation|optimi[sz]ing|deployments?|deploying|backups?|recovery|maintenance|"
+    r"documentation|debugging|troubleshooting|collaboration|mentoring|leadership|communication|"
+    r"presentation|teamwork|(?:stakeholder|team|people|time|client|relationship|task)\s+management|"
+    r"best\s+practices|methodolog(?:y|ies)|"
+    r"agile|scrum|kanban|sdlc|problem[\s-]+solving|on[\s-]+prem(?:ise|ises)?|hosting|hostinger|"
+    r"analytical|interpersonal|time\s+management|multitasking|ms\s+office|operating\s+systems?|windows)\b",
+    re.IGNORECASE)
+
+# Skill families: decides which skills are your primary stack (Core) and which are supporting.
+_FAMILIES = {
+    "backend": {"Java", "Python", "Kotlin", "Go", "C#", "C++", "PHP", "Ruby", "Scala", "Rust", "SQL",
+                "Spring Boot", "Microservices", "REST APIs", "Django", "Flask", "FastAPI", "Node.js", ".NET",
+                "Apache Kafka", "Spring Security", "Spring Data JPA / Hibernate", "Spring MVC", "J2EE / Servlets",
+                "GraphQL", "gRPC", "RabbitMQ", "Event-Driven Architecture", "System Design", "Express"},
+    "frontend": {"React.js", "Angular", "Vue.js", "Next.js", "Redux", "JavaScript", "TypeScript",
+                 "HTML5 / CSS3", "Tailwind / Bootstrap"},
+    "mobile": {"Android", "iOS / Swift", "Flutter", "React Native", "Kotlin"},
+    "sap": {"SAP FICO", "SAP MM", "SAP SD", "SAP PP", "SAP WM / EWM", "SAP HCM / SuccessFactors", "SAP ABAP",
+            "SAP BTP", "SAP Ariba", "SAP S/4HANA", "SAP Functional", "SAP"},
+    "crm": {"Salesforce", "Salesforce Apex / LWC", "ServiceNow", "Workday", "Oracle ERP", "Dynamics 365", "Pega",
+            "Guidewire"},
+    "data": {"Data Analysis", "Power BI", "Tableau", "Looker", "Excel", "ETL", "Data Modeling", "Data Warehousing",
+             "Snowflake", "Databricks", "Apache Spark", "Airflow", "Pandas / NumPy", "Statistics",
+             "Machine Learning", "Deep Learning", "NLP", "SQL", "Python", "SQL Server", "R"},
+    "qa": {"QA / Quality Assurance", "Selenium", "Manual Testing", "Automation Testing", "SDET", "Playwright",
+           "Cypress", "API Testing", "Appium", "TestNG", "Cucumber / BDD", "JMeter / Performance Testing",
+           "Test Cases / Test Plans", "Regression Testing"},
+    "ba": {"Business Analysis", "Requirements Gathering", "UAT", "Product Management", "Figma", "UI/UX",
+           "Wireframing / Prototyping", "Adobe XD / Photoshop"},
+    "devops": {"Terraform", "Ansible", "Docker / Compose", "Kubernetes", "Helm", "AWS (EC2/S3/RDS)", "Azure", "GCP",
+               "CI/CD", "Prometheus / Grafana", "Shell Scripting", "Linux"},
+}
+# Role words in the headline that name a family directly.
+_ROLE_FAMILIES = [
+    (r"\bback[\s-]?end\b|\bapis?\s+developer\b|\bserver[\s-]side\b", "backend"),
+    (r"\bfront[\s-]?end\b|\bui\s+developer\b|\breact\b|\bangular\b", "frontend"),
+    (r"\bfull[\s-]?stack\b|\bmern\b|\bmean\b", "backend"),
+    (r"\bfull[\s-]?stack\b|\bmern\b|\bmean\b", "frontend"),
+    (r"\bandroid\b|\bios\b|\bmobile\b|\bflutter\b", "mobile"),
+    (r"\bsap\b", "sap"),
+    (r"\bsalesforce\b|\bservicenow\b|\bworkday\b|\bpega\b|\bguidewire\b|\bdynamics\b", "crm"),
+    (r"\bdata\b|\bbi\b|\banalytics?\b|\bmachine\s+learning\b", "data"),
+    (r"\bqa\b|\btest(?:er|ing)?\b|\bsdet\b|\bquality\b", "qa"),
+    (r"\bbusiness\s+analyst\b|\bproduct\b|\bdesigner\b|\bux\b", "ba"),
+    (r"\bdevops\b|\bcloud\b|\bsre\b|\bplatform\s+engineer\b|\binfrastructure\b", "devops"),
+]
+_SUMMARY_HEADING = re.compile(r"^\s*(?:professional\s+|career\s+)?(?:summary|profile|objective|about\s+me|overview)"
+                              r"\s*:?\s*(.*)$", re.IGNORECASE)
+
+
+def _families(name):
+    return {family for family, names in _FAMILIES.items() if name in names}
+
+
+def focus_text(text, summary_lines=8):
+    """Headline (first lines) + summary section: where a resume says what the person IS."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    head = []
+    for line in lines[:6]:                       # name + headline, up to the first section heading
+        if _SUMMARY_HEADING.match(line) and len(line) <= 30 or _OTHER_HEADING.match(line) \
+                or _SKILL_HEADING.match(line) and len(line) <= 40:
+            break
+        if not _EMAIL_RE.search(line):
+            head.append(line)
+    summary, collecting = [], False
+    for line in lines:
+        heading = _SUMMARY_HEADING.match(line)
+        if heading and len(line) <= 30 + len(heading.group(1)):
+            collecting = True
+            if heading.group(1):
+                summary.append(heading.group(1))
+            continue
+        if collecting:
+            if _OTHER_HEADING.match(line) or _SKILL_HEADING.match(line) and len(line) <= 40 \
+                    or len(summary) >= summary_lines:
+                break
+            summary.append(line)
+    return "\n".join(head), "\n".join(summary)
+
+
+def primary_families(text):
+    """Families named by role words in the headline ("Data Analyst" -> data, "Java Backend
+    Developer" -> backend), else by the summary; failing that, by the core skills named there."""
+    headline, summary = focus_text(text)
+    for part in (headline, summary):
+        families = {family for pattern, family in _ROLE_FAMILIES if re.search(pattern, part, re.IGNORECASE)}
+        if families:
+            return families
+    for part in (headline, summary):
+        families = set()
+        for name, regex, weight in _LEXICON_REGEX:
+            if weight == CORE and regex.search(part):
+                families |= _families(name)
+        if families:
+            return families
+    return set()
+
+
+def extract_skills(text, limit=MAX_SKILLS):
+    """The resume's clean technical/domain skills, most important first, capped at `limit`.
+
+    Core (3) = your primary stack: skills of the families named in the headline/summary (Java +
+    Spring Boot + Kafka on a Java backend resume; SAP SD + S/4HANA on an SAP resume).
+    Supporting skills from other families (React.js on a backend resume) are at most Secondary (2).
+    Generic practices ("Agile", "Code Reviews", "Backup & recovery") are never extracted.
+    """
+    headline, summary = focus_text(text)
+    focus = f"{headline}\n{summary}"
+    families = primary_families(text)
     found = []
     for name, regex, weight in _LEXICON_REGEX:
+        if name in NOISE_SKILLS:
+            continue
         match = regex.search(text)
-        if match:
-            found.append((weight, match.start(), {"name": name, "pattern": regex.pattern, "weight": weight}))
-    names = {skill["name"] for _, _, skill in found}
+        if not match:
+            continue
+        own = _families(name)
+        in_focus = bool(regex.search(focus))
+        if families and own and not own & families:
+            weight = min(weight, SECONDARY)                       # supporting skill from another stack
+        elif in_focus and weight == SECONDARY and (not own or own & families):
+            weight = CORE                                         # named in your headline / summary
+        found.append((weight, 0 if in_focus else 1, match.start(),
+                      {"name": name, "pattern": regex.pattern, "weight": weight}))
+    names = {skill["name"] for *_, skill in found}
     if "SAP" in names and any(n.startswith("SAP ") for n in names):   # a specific module ranks first
-        found = [(SECONDARY, pos, {**s, "weight": SECONDARY}) if s["name"] == "SAP" else (w, pos, s)
-                 for w, pos, s in found]
-    lexicon = [skill for _, _, skill in found]
+        found = [(min(w, SECONDARY), f, pos, {**s, "weight": min(w, SECONDARY)}) if s["name"] == "SAP"
+                 else (w, f, pos, s) for w, f, pos, s in found]
+    lexicon = [skill for *_, skill in found]
     lowered = text.lower()
     for skill in extract_section_skills(text, lexicon):
+        if _NOISE_ITEM.search(skill["name"]):
+            continue
         position = lowered.find(skill["name"].lower())
-        found.append((skill["weight"], position if position >= 0 else len(text), skill))
-    found.sort(key=lambda item: (-item[0], item[1]))
-    return [skill for _, _, skill in found]
+        found.append((skill["weight"], 0 if skill["name"].lower() in focus.lower() else 1,
+                      position if position >= 0 else len(text), skill))
+    found.sort(key=lambda item: (-item[0], item[1], item[2]))
+    return [skill for *_, skill in found][:limit]
 
 
 # ============================================================
@@ -440,6 +592,14 @@ def experience_from_dates(text, today=None):
             months += end - start + 1
             last_end = max(last_end, end)
     return round(months / 12, 1) if months else None
+
+
+def rounded_experience(years, lowest=1, highest=15):
+    """Years for the 'max experience' search setting: a fraction of 0.3 or more counts as a full year
+    (1.4 -> 2, so '1-3 yrs' and '2+ yrs' roles are not rejected), less is dropped (2.2 -> 2)."""
+    whole = math.floor(years)
+    years = whole + 1 if years - whole >= 0.3 - 1e-9 else whole
+    return int(min(highest, max(lowest, years)))
 
 
 def extract_experience_years(text, today=None):
@@ -498,15 +658,86 @@ def _domain_titles(skills, top=5):
     return titles
 
 
-def suggest_queries(text, skills, limit=6):
-    """Job titles to search for, for any role:
+_GENERIC_TITLE_WORDS = {
+    "associate", "junior", "jr", "senior", "sr", "software", "engineer", "engineers", "developer", "developers",
+    "programmer", "analyst", "consultant", "trainee", "intern", "graduate", "member", "technical", "staff",
+    "it", "specialist", "executive", "professional", "i", "ii", "iii", "level", "entry", "of", "the",
+}
+_ENTRY_PREFIX = re.compile(r"^(?:associate|junior|jr\.?|trainee|graduate|entry[\s-]level)\s+", re.IGNORECASE)
+_FUNCTIONAL_SAP = {"SAP FICO", "SAP MM", "SAP SD", "SAP PP", "SAP WM / EWM", "SAP HCM / SuccessFactors"}
 
-    1. titles in the headline (first lines),  2. recent job titles in the experience section,
-    3. titles implied by the top skills (SAP FICO -> SAP FICO Consultant, Selenium -> QA Automation
-       Engineer, Power BI -> Data Analyst ...), 4. for developers: "<language> Developer" etc.
+
+def is_generic_title(title):
+    """'Software Engineer', 'Associate Software Engineer', 'Analyst': says nothing about the stack."""
+    words = re.findall(r"[a-z0-9#+./]+", title.lower())
+    return not [w for w in words if w not in _GENERIC_TITLE_WORDS]
+
+
+def _stack_titles(skills, headline, families=()):
+    """Multi-way search titles from the top core skills, e.g. Java backend ->
+    Java Backend Developer / Java Developer / Spring Boot Developer / Backend Developer Java."""
+    core = [s["name"] for s in skills if s["weight"] == CORE]
+    titles = []
+    sap = [n for n in core if n.startswith("SAP ") and n not in ("SAP S/4HANA", "SAP Functional")
+           and n in _SKILL_TITLES]
+    if sap:
+        module = sap[0]
+        short = _SKILL_TITLES[module][0].rsplit(" ", 1)[0]          # "SAP SD Consultant" -> "SAP SD"
+        titles.append(_SKILL_TITLES[module][0])
+        if module in _FUNCTIONAL_SAP:
+            titles.append(f"{short} Functional Consultant")
+        if "SAP S/4HANA" in core or re.search(r"s\s*/\s*4\s*hana", headline, re.IGNORECASE):
+            titles.append(f"{short} S/4HANA Consultant")
+            titles.append("SAP S/4HANA Consultant")
+    languages = [n for n in core if n in _LANGUAGES]
+    frameworks = [n for n in core if n in _FRAMEWORKS]
+    if families and not {"backend", "mobile"} & set(families):
+        languages = []                    # e.g. Python on a Data Analyst resume is not "Python Developer"
+    if languages:
+        language = languages[0]
+        backend = re.search(r"\bback[\s-]?end\b", headline, re.IGNORECASE) or frameworks or \
+            any(n in core for n in ("Microservices", "REST APIs", "Apache Kafka"))
+        full_stack = re.search(r"\bfull[\s-]?stack\b", headline, re.IGNORECASE)
+        if full_stack:
+            titles.append(f"{language} Full Stack Developer")
+        if backend:
+            titles.append(f"{language} Backend Developer")
+        titles.append(f"{language} Developer")
+        if frameworks:
+            titles.append(f"{frameworks[0]} Developer")
+        if backend:
+            titles.append(f"Backend Developer {language}")
+        if "Microservices" in core:
+            titles.append(f"{language} Microservices Developer")
+    if any(n in core for n in ("Selenium", "Automation Testing", "Playwright", "Cypress", "SDET")):
+        titles += ["QA Automation Engineer", "Automation Test Engineer", "Software Test Engineer"]
+        if "Selenium" in core:
+            titles.append("Selenium Automation Tester")
+    elif any(n in core for n in ("Manual Testing", "QA / Quality Assurance")):
+        titles += ["QA Engineer", "Software Test Engineer", "Manual Tester"]
+    return titles
+
+
+def _extra_titles(skills):
+    """Broader variations, tried after the skill-specific titles."""
+    core = {s["name"] for s in skills if s["weight"] == CORE}
+    if core & {"Power BI", "Tableau", "Data Analysis", "Looker"}:
+        return ["Data Analyst", "BI Analyst", "Reporting Analyst"]
+    return []
+
+
+def suggest_queries(text, skills, limit=6):
+    """4-6 targeted search titles for any role, most specific first:
+
+    1. titles in the headline,  2. stack variations from the top core skills (Java Backend Developer,
+    Spring Boot Developer, SAP SD Functional Consultant ...),  3. titles implied by domain skills
+    (Selenium -> QA Automation Engineer, Power BI -> Data Analyst ...),  4. recent job titles.
+    Generic titles ("Software Engineer", "Associate Software Engineer", "Analyst") are dropped whenever
+    something more specific exists, so searches don't pull unrelated jobs.
     """
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    headline = [t for line in lines[1:7] for t in _titles_in_line(line)]
+    headline_text, _ = focus_text(text)
+    headline = [t for line in headline_text.splitlines()[1:] for t in _titles_in_line(line)]   # skip the name
     experience, in_experience = [], False
     for line in lines:
         if re.match(r"^\s*(?:professional\s+|work\s+)?(?:experience|employment|work\s+history)\b", line, re.I) \
@@ -519,22 +750,16 @@ def suggest_queries(text, skills, limit=6):
             experience.extend(_titles_in_line(line))
         if len(experience) >= 3:
             break
-    domain = _domain_titles(skills)
-    queries = headline + experience[:3] + domain
-    if not domain:                      # a developer profile: language / framework based titles
-        core = [s["name"] for s in skills if s["weight"] == CORE]
-        languages = [n for n in core if n in _LANGUAGES]
-        frameworks = [n for n in core if n in _FRAMEWORKS]
-        if languages:
-            queries.append(f"{languages[0]} Developer")
-        if frameworks:
-            queries.append(f"{frameworks[0]} Developer")
-        if languages:
-            queries.append(f"Backend Developer {languages[0]}")
+    families = primary_families(text)
+    candidates = headline + _stack_titles(skills, headline_text, families) + _domain_titles(skills)         + _extra_titles(skills) + experience[:3]
+    candidates = [_ENTRY_PREFIX.sub("", title).strip() for title in candidates]
+    specific = [title for title in candidates if title and not is_generic_title(title)]
+    if any(re.match(r"SAP \S+ ", title) and title != "SAP Consultant" for title in specific):
+        specific = [title for title in specific if title != "SAP Consultant"]     # a module title says more
+    chosen = specific or [title for title in candidates if title]
     unique = {}
-    for query in queries:
-        query = query.strip()
-        if query and query.lower() not in unique:
+    for query in chosen:
+        if query.lower() not in unique:
             unique[query.lower()] = query
     return list(unique.values())[:limit]
 

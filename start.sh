@@ -45,11 +45,14 @@ if [ ! -x "venv/bin/python" ]; then
   "$PY" -m venv venv
 fi
 
-if ! venv/bin/python -c "import fastapi, uvicorn, multipart, sqlalchemy, pymysql, pypdf, pymupdf, openpyxl, httpx, playwright" 2>/dev/null; then
+if ! venv/bin/python -c "import fastapi, uvicorn, multipart, pymysql, pypdf, pymupdf, openpyxl, httpx, playwright" 2>/dev/null; then
   echo "Installing dependencies from requirements.txt..."
   venv/bin/python -m pip install --upgrade pip
   venv/bin/python -m pip install -r requirements.txt
 fi
+
+# Remove unused compiled test extensions shipped by greenlet (never loaded by JobHunt).
+find venv -path "*/site-packages/greenlet/tests/*" \( -name "*.so" -o -name "*.pyd" \) -delete 2>/dev/null || true
 
 if ! venv/bin/python -c "import os; from playwright.sync_api import sync_playwright; p=sync_playwright().start(); ex=p.chromium.executable_path; p.stop(); raise SystemExit(0 if os.path.exists(ex) else 1)" 2>/dev/null; then
   echo "Downloading Chromium browser for Playwright..."

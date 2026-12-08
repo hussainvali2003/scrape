@@ -42,7 +42,7 @@ See **[SETUP.md](SETUP.md)** for manual steps, MySQL, and optional Gemini parsin
 
 ```text
 main.py              CLI: ui, scrape, export, status (+ apply, Step 2)
-core/                database (SQLAlchemy), storage, matcher, resume parser, browser helpers
+core/                database (stdlib sqlite3 / PyMySQL, no compiled extensions), storage, matcher, resume parser, browser helpers
 scrapers/            LinkedIn, Naukri, Google Jobs + shared run logic
 web/                 FastAPI server and the single-page UI (web/static/index.html)
 apply/               assisted apply (Step 2, CLI only; uses profile.json from profile.example.json)

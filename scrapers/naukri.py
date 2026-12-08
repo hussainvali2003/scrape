@@ -8,7 +8,7 @@ Selectors verified against live naukri.com on 2026-12-08:
                /{query}-jobs-in-{city}[-{page}]?k=..&l={city}&...   (non-India location)
 
 Every card is checked BEFORE opening its page: title filter, minimum experience
-on the card ("3-6 Yrs" > --exp), and jobs already in jobs.db.
+on the card ("3-6 Yrs" > --exp, or a wide "2-7 Yrs" band), and jobs already in jobs.db.
 """
 
 import re
@@ -17,7 +17,7 @@ from urllib.parse import quote, unquote
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from core.browser import AccessRestricted, StopRequested, check_access
-from core.matcher import card_min_experience, evaluate_job, title_skip_reason
+from core.matcher import card_experience_range, evaluate_job, range_too_senior, title_skip_reason
 from scrapers import ScrapeContext, human_pause, report_result
 
 SITE = "Naukri"
@@ -67,9 +67,11 @@ def card_skip_reason(ctx, card):
     reason = title_skip_reason(card["title"], ctx.opts.allow_intern, ctx.rules)
     if reason:
         return reason
-    min_years = card_min_experience(card["experience"])
-    if min_years is not None and min_years > ctx.opts.exp:
+    years = card_experience_range(card["experience"])
+    if years and years[0] > ctx.opts.exp:
         return f"needs {card['experience']}"
+    if years and range_too_senior(years[0], years[1], ctx.opts.exp):      # "2-7 Yrs" for 2 years
+        return f"mid-senior range {card['experience']}"
     if ctx.seen.seen(job_url=card["job_url"], title=card["title"], company=card["company"]):
         return "already seen"
     return None

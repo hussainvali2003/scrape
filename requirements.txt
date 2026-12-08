@@ -7,8 +7,7 @@ fastapi==0.165.2
 uvicorn==0.56.0
 python-multipart==0.0.34
 
-# Database (SQLite built in; MySQL optional via PyMySQL)
-sqlalchemy==2.1.10
+# Database: built-in sqlite3 by default; MySQL optional via pure-Python PyMySQL
 pymysql==1.2.0
 
 # Resume parsing, Excel export, HTTP (optional Gemini)

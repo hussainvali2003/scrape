@@ -49,8 +49,19 @@ def test_fresh_install_shows_welcome_state(client):
     meta = client.get("/api/meta").json()
     assert meta["has_resume"] is False and meta["kpis"]["total"] == 0
     config = client.get("/api/config").json()
-    assert config["active_resume"] is None and config["search"]["queries"] == ["Backend Developer", "Software Engineer"]
+    assert config["active_resume"] is None and config["search"]["queries"] == [] and config["skills"] == []
+    assert meta["has_queries"] is False
     assert client.get("/api/jobs").json()["total"] == 0 and client.get("/api/runs").json() == []
+    res = client.post("/api/scrape", json={})                         # nothing to search for yet
+    assert res.status_code == 400 and "upload your resume" in res.json()["detail"]
+    search = config["search"]                                         # preferences can be saved without titles
+    assert client.put("/api/config/search", json={"value": {**search, "location": "Pune"}}).status_code == 200
+
+
+def with_queries(client, queries=("Java Developer",)):
+    """A configured profile: what an uploaded resume (or the user) sets."""
+    search = storage.get_config(client.engine, "search")
+    storage.set_config(client.engine, "search", {**search, "queries": list(queries)})
 
 
 def test_jobs_list_detail_and_update(client):
@@ -153,6 +164,7 @@ def test_export_respects_filters(client):
 
 
 def test_scrape_start_events_status_and_runs(client):
+    with_queries(client)
     res =client.post("/api/scrape", json={"sources": ["naukri"], "total": 5, "days": 3})
     assert res.status_code == 200 and res.json()["params"]["total"] == 5
     _wait_for_thread(client.manager)
@@ -173,6 +185,7 @@ def test_scrape_start_events_status_and_runs(client):
 
 
 def test_scrape_rejects_bad_params_and_second_run(client):
+    with_queries(client)
     assert client.post("/api/scrape", json={"total": 0}).status_code == 400
     assert client.post("/api/scrape", json={"sources": ["myspace"]}).status_code == 400
     client.manager.state["running"] = True                    # simulate a run in progress
@@ -199,6 +212,7 @@ def test_browser_sign_in_helper(client):
 
 
 def test_sign_in_and_scrape_never_share_the_browser_profile(client):
+    with_queries(client)
     client.manager.state["running"] = True                      # a scrape is running
     res = client.post("/api/browser/login")
     assert res.status_code == 409 and "scrape is running" in res.json()["detail"]
@@ -267,3 +281,15 @@ def test_sap_resume_upload_configures_search_and_filters(client, tmp_path):
     assert title_skip_reason("Senior SAP FICO Consultant", rules=rules) is None    # SAP never off-stack
     assert title_skip_reason("SAP Functional Consultant - FI", rules=rules) is None
     assert title_skip_reason("Dot NET Core Developer", rules=rules)                 # other stacks still skipped
+
+
+def test_strict_experience_setting_hides_unstated_experience(client):
+    storage.save_evaluated(client.engine, make_job(job_url="https://s/1", experience_decision="REVIEW_UNKNOWN"))
+    storage.save_evaluated(client.engine, make_job(job_url="https://s/2"))
+    assert client.get("/api/jobs").json()["total"] == 2
+    search = client.get("/api/config").json()["search"]
+    assert client.put("/api/config/search", json={"value": {**search, "strict_experience": True}}).status_code == 200
+    assert client.get("/api/jobs").json()["total"] == 1
+    assert client.get("/api/export").headers["x-row-count"] == "1"
+    bad = client.put("/api/config/search", json={"value": {**search, "strict_experience": "yes"}})
+    assert bad.status_code == 400

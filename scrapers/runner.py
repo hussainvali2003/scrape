@@ -37,6 +37,7 @@ def resolve_params(engine, overrides=None):
         "exp": search.get("max_experience_years", 2),
         "location": search.get("location", "India"),
         "allow_intern": search.get("allow_intern", False),
+        "strict_experience": search.get("strict_experience", False),
     }
     params.update(overrides)
     params["sources"] = [s for s in params["sources"] if s in SOURCES]
@@ -46,7 +47,7 @@ def resolve_params(engine, overrides=None):
     if not params["sources"]:
         raise ValueError("Select at least one source")
     if not params["queries"]:
-        raise ValueError("Add at least one search query")
+        raise ValueError("No job titles to search for yet: upload your resume in Setup & Resume, or add a job title")
     if params["total"] < 1:
         raise ValueError("Total jobs must be at least 1")
     return params
@@ -68,7 +69,8 @@ async def run_scrape(engine, params, on_status=None, stop_event=None, dry_run=Fa
     launch = launch or launch_context
     ctx = ScrapeContext(
         engine=engine, opts=SearchOptions(params["days"], params["exp"], params["location"],
-                                          params.get("allow_intern", False)),
+                                          params.get("allow_intern", False),
+                                          bool(params.get("strict_experience", False))),
         rules=storage.load_rules(engine, params.get("allow_intern")), seen=storage.SeenCache.load(engine),
         dry_run=dry_run, stop_event=stop_event, on_status=on_status)
     if not dry_run:

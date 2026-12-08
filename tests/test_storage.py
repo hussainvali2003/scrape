@@ -2,7 +2,6 @@ import sqlite3
 from datetime import date, timedelta
 
 import pytest
-import sqlalchemy as sa
 from openpyxl import load_workbook
 
 from conftest import make_job, sql
@@ -24,13 +23,6 @@ def test_mysql_url_from_env_vars():
         "mysql+pymysql://a:b@h/x"
 
 
-def test_mysql_engine_uses_queue_pool_without_connecting():
-    engine = db.make_engine("mysql+pymysql://u:secret@127.0.0.1:3306/jobs?charset=utf8mb4")
-    assert isinstance(engine.pool, sa.pool.QueuePool) and engine.pool.size() == 5
-    assert engine.pool._pre_ping and db.backend_name(engine) == "MySQL"
-    assert "secret" not in repr(engine.url)
-
-
 def test_plain_path_means_sqlite_file(tmp_path):
     engine = storage.connect(tmp_path / "x.db", seed=False)
     assert db.backend_name(engine) == "SQLite" and (tmp_path / "x.db").exists()
@@ -38,12 +30,9 @@ def test_plain_path_means_sqlite_file(tmp_path):
 
 
 def test_schema_and_indexes(engine):
-    inspector = sa.inspect(engine)
-    assert {"jobs", "resumes", "app_config", "scrape_runs"} <= set(inspector.get_table_names())
-    assert "run_id" in {c["name"] for c in inspector.get_columns("jobs")}
-    assert "file_path" in {c["name"] for c in inspector.get_columns("resumes")}
-    indexes = {i["name"] for i in inspector.get_indexes("jobs")}
-    assert {"idx_jobs_date_status_score", "idx_jobs_source_date"} <= indexes
+    assert {"jobs", "resumes", "app_config", "scrape_runs"} <= engine.tables()
+    assert "run_id" in engine.columns("jobs") and "file_path" in engine.columns("resumes")
+    assert {"idx_jobs_date_status_score", "idx_jobs_source_date", "idx_jobs_title_company"} <= engine.indexes("jobs")
 
 
 # ------------------------------------------------------------------ keys / dedupe
@@ -161,7 +150,7 @@ def test_migrates_old_database_without_losing_rows(tmp_path):
     old.close()
 
     engine = storage.connect(path, seed=False)
-    columns = {c["name"] for c in sa.inspect(engine).get_columns("jobs")}
+    columns = engine.columns("jobs")
     assert {"scraped_date", "posted_text", "apply_type", "run_id"} <= columns
     rows = [tuple(r) for r in sql(engine, "SELECT job_key, scraped_date, apply_status FROM jobs ORDER BY id")]
     assert rows == [("k1", "2026-12-01", "APPLIED"),     # user status untouched
@@ -180,9 +169,9 @@ def test_fresh_install_seeds_neutral_defaults_and_no_resume(engine, monkeypatch,
     config = storage.get_all_config(engine)
     assert {"search", "filters", "candidate", "skills"} <= set(config)
     assert config["search"] == storage.STARTER_SEARCH
-    assert config["search"]["queries"] == ["Backend Developer", "Software Engineer"]
+    assert config["search"]["queries"] == [] and config["skills"] == []   # nothing made up before a resume
+    assert config["search"]["strict_experience"] is False
     assert config["candidate"] == {}                                     # no personal data
-    assert [s["name"] for s in config["skills"]][:2] == ["REST APIs", "SQL"]
     assert "avp" in config["filters"]["skip_title_keywords"]
     assert config["filters"]["ignored_google_boards"] == ["jobrapido", "jobleads", "bebee"]
     assert storage.active_resume(engine) is None and storage.list_resumes(engine) == []
@@ -262,7 +251,7 @@ def test_query_jobs_clamps_page_past_the_end(conn):
 def test_configure_from_resume_senior_profile(engine):
     storage.seed_defaults(engine)
     changes = storage.configure_from_resume(engine, [{"name": "SAP FICO", "pattern": None, "weight": 3}],
-                                            ["SAP FICO Consultant"], 6.4)
+                                            ["SAP FICO Consultant"], 6.2)
     assert changes["queries"] == ["SAP FICO Consultant"] and changes["max_experience_years"] == 6
     search = storage.get_config(engine, "search")
     assert search["queries"] == ["SAP FICO Consultant"] and search["max_experience_years"] == 6

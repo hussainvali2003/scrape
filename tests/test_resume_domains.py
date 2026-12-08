@@ -89,7 +89,9 @@ def test_qa_resume(tmp_path):
     assert {"QA / Quality Assurance", "Selenium", "TestNG", "API Testing", "Manual Testing"} <= set(names(parsed))
     assert "Katalon Studio" in names(parsed)
     assert parsed["experience_years"] == pytest.approx(6.8)
-    assert parsed["suggested_queries"][:2] == ["QA Automation Engineer", "QA Engineer"]
+    assert parsed["suggested_queries"][0] == "QA Automation Engineer"
+    assert {"QA Engineer", "Automation Test Engineer"} <= set(parsed["suggested_queries"])
+    assert 4 <= len(parsed["suggested_queries"]) <= 6
 
 
 def test_qa_profile_keeps_qa_and_testing_titles(tmp_path):

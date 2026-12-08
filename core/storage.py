@@ -8,8 +8,8 @@
   * SeenCache   one query at scrape start -> in-memory sets (no per-card DB lookups)
   * Excel       single "Jobs" sheet, to a file (CLI) or bytes (UI download)
 
-Functions take an SQLAlchemy Engine as first argument (named `conn` where older callers,
-e.g. apply/assistant.py, pass it positionally).
+Functions take a core.db.Database (pure Python: sqlite3 / PyMySQL) as first argument, named
+`engine`, or `conn` where older callers (e.g. apply/assistant.py) pass it positionally.
 """
 
 import hashlib
@@ -20,15 +20,16 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
-import sqlalchemy as sa
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from core import db
-from core.db import app_config, jobs, resumes, scrape_runs
+from core.db import JOB_COLUMNS, JOB_LENGTHS
+from core.resume_parser import rounded_experience
 from core.matcher import (DEFAULT_IGNORED_GOOGLE_BOARDS, DEFAULT_OFF_STACK_KEYWORDS, DEFAULT_SKILLS,
-                          DEFAULT_SKIP_TITLE_KEYWORDS, DEFAULT_STACK_TITLE_KEYWORDS, MatchRules, is_relevant)
+                          DEFAULT_SKIP_TITLE_KEYWORDS, DEFAULT_STACK_TITLE_KEYWORDS, OFF_STACK_ADDED_V2, MatchRules,
+                          is_relevant)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 OUTPUT_DIR = BASE_DIR / "output"
@@ -37,13 +38,14 @@ PROFILE_FILE = BASE_DIR / "profile.json"     # optional, git-ignored (copy of pr
 DEFAULT_RESUME = None                        # a fresh install starts with 0 resumes: upload yours in the UI
 
 STARTER_SEARCH = {
-    "queries": ["Backend Developer", "Software Engineer"],
+    "queries": [],                     # filled from your resume (job titles it suggests)
     "total_jobs": 50,
     "freshness_days": 1,
     "max_experience_years": 2,
     "location": "India",
     "sources": ["linkedin", "naukri", "google"],
     "allow_intern": False,
+    "strict_experience": False,        # True: hide jobs that don't state their experience requirement
 }
 
 APPLY_STATUSES = ("NEW", "APPLIED", "SKIPPED", "FAILED", "FILTERED")
@@ -56,7 +58,9 @@ JOB_FIELDS = [
     "experience_decision", "experience_evidence", "resume_fit", "match_score",
     "matched_skills", "description", "posted_text", "apply_type", "apply_status", "run_id",
 ]
-_LIST_COLUMNS = [c for c in jobs.c if c.name not in ("description", "experience_evidence")]
+_LIST_COLUMNS = ", ".join(c for c in JOB_COLUMNS if c not in ("description", "experience_evidence"))
+_RESUME_LIST_COLUMNS = ("id, filename, file_path, skills_json, experience_years, contact_json, is_active, "
+                        "uploaded_at")
 
 
 def _now():
@@ -133,10 +137,28 @@ def default_config(profile=None):
             "off_stack_keywords": list(DEFAULT_OFF_STACK_KEYWORDS),
             "stack_title_keywords": list(DEFAULT_STACK_TITLE_KEYWORDS),
             "ignored_google_boards": list(DEFAULT_IGNORED_GOOGLE_BOARDS),
+            "version": FILTERS_VERSION,
         },
         "candidate": {**profile.get("personal", {}), **profile.get("answers", {})},
-        "skills": [dict(skill) for skill in DEFAULT_SKILLS],
+        "skills": [],                  # empty until a resume is uploaded (no made-up starter skills)
     }
+
+
+FILTERS_VERSION = 2
+
+
+def _upgrade_filters(engine):
+    """Once per new filter release: add newly shipped off-stack keywords to an existing install's
+    stored filters (a keyword the user removes afterwards stays removed)."""
+    filters = get_config(engine, "filters", {}) or {}
+    if filters.get("version", 1) >= FILTERS_VERSION:
+        return
+    stored = filters.get("off_stack_keywords")
+    if stored is not None:
+        present = {k.strip().lower() for k in stored}
+        filters["off_stack_keywords"] = stored + [k for k in OFF_STACK_ADDED_V2 if k not in present]
+    filters["version"] = FILTERS_VERSION
+    set_config(engine, "filters", filters)
 
 
 def seed_defaults(engine, resume_path=DEFAULT_RESUME):
@@ -145,8 +167,8 @@ def seed_defaults(engine, resume_path=DEFAULT_RESUME):
     for key, value in default_config().items():
         if key not in existing:
             set_config(engine, key, value)
-    with engine.connect() as conn:
-        has_resume = conn.execute(sa.select(sa.func.count()).select_from(resumes)).scalar()
+    _upgrade_filters(engine)
+    has_resume = engine.scalar("SELECT COUNT(*) FROM resumes")
     if not has_resume and resume_path and Path(resume_path).exists():
         from core.resume_parser import parse_resume
         parsed = parse_resume(resume_path)
@@ -158,24 +180,23 @@ def seed_defaults(engine, resume_path=DEFAULT_RESUME):
 # ============================================================
 
 def get_all_config(engine):
-    with engine.connect() as conn:
-        rows = conn.execute(sa.select(app_config.c.config_key, app_config.c.value_json)).all()
-    return {key: json.loads(value) for key, value in rows}
+    rows = engine.fetchall("SELECT config_key, value_json FROM app_config")
+    return {row["config_key"]: json.loads(row["value_json"]) for row in rows}
 
 
 def get_config(engine, key, default=None):
-    with engine.connect() as conn:
-        value = conn.execute(sa.select(app_config.c.value_json)
-                             .where(app_config.c.config_key == key)).scalar()
+    value = engine.scalar("SELECT value_json FROM app_config WHERE config_key = ?", (key,))
     return json.loads(value) if value is not None else default
 
 
 def set_config(engine, key, value):
-    payload = {"value_json": json.dumps(value, ensure_ascii=False), "updated_at": _now()}
-    with engine.begin() as conn:
-        updated = conn.execute(sa.update(app_config).where(app_config.c.config_key == key).values(**payload))
-        if updated.rowcount == 0:
-            conn.execute(sa.insert(app_config).values(config_key=key, **payload))
+    payload, now = json.dumps(value, ensure_ascii=False), _now()
+    with engine.transaction() as tx:
+        updated = tx.execute("UPDATE app_config SET value_json = ?, updated_at = ? WHERE config_key = ?",
+                             (payload, now, key)).rowcount
+        if updated == 0 and tx.scalar("SELECT COUNT(*) FROM app_config WHERE config_key = ?", (key,)) == 0:
+            tx.execute("INSERT INTO app_config (config_key, value_json, updated_at) VALUES (?, ?, ?)",
+                       (key, payload, now))
     return value
 
 
@@ -192,7 +213,7 @@ def load_rules(engine, allow_intern=None):
 # ============================================================
 
 def _resume_dict(row):
-    item = dict(row._mapping)
+    item = dict(row)
     item["skills"] = json.loads(item.pop("skills_json") or "[]")
     item["contact"] = json.loads(item.pop("contact_json") or "{}")
     item["is_active"] = bool(item["is_active"])
@@ -201,38 +222,33 @@ def _resume_dict(row):
 
 def add_resume(engine, filename, file_path, parsed, activate=True, apply_skills=True):
     """Store a parsed resume (path only). Optionally make it active and use its skills for scoring."""
-    with engine.begin() as conn:
+    with engine.transaction() as tx:
         if activate:
-            conn.execute(sa.update(resumes).values(is_active=False))
-        result = conn.execute(sa.insert(resumes).values(
-            filename=filename, file_path=str(file_path), raw_text=parsed.get("raw_text", ""),
-            skills_json=json.dumps(parsed.get("skills", []), ensure_ascii=False),
-            experience_years=parsed.get("experience_years"),
-            contact_json=json.dumps(parsed.get("contact", {}), ensure_ascii=False),
-            is_active=activate, uploaded_at=_now()))
-        resume_id = result.inserted_primary_key[0]
+            tx.execute("UPDATE resumes SET is_active = 0")
+        cursor = tx.execute(
+            "INSERT INTO resumes (filename, file_path, raw_text, skills_json, experience_years, contact_json, "
+            "is_active, uploaded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (filename, str(file_path), parsed.get("raw_text", ""),
+             json.dumps(parsed.get("skills", []), ensure_ascii=False), parsed.get("experience_years"),
+             json.dumps(parsed.get("contact", {}), ensure_ascii=False), 1 if activate else 0, _now()))
+        resume_id = cursor.lastrowid
     if activate and apply_skills and parsed.get("skills"):
         set_config(engine, "skills", parsed["skills"])
     return resume_id
 
 
 def list_resumes(engine):
-    cols = [c for c in resumes.c if c.name != "raw_text"]
-    with engine.connect() as conn:
-        rows = conn.execute(sa.select(*cols).order_by(resumes.c.id.desc())).all()
+    rows = engine.fetchall(f"SELECT {_RESUME_LIST_COLUMNS} FROM resumes ORDER BY id DESC")
     return [_resume_dict(row) for row in rows]
 
 
 def get_resume(engine, resume_id):
-    with engine.connect() as conn:
-        row = conn.execute(sa.select(resumes).where(resumes.c.id == resume_id)).first()
+    row = engine.fetchone("SELECT * FROM resumes WHERE id = ?", (resume_id,))
     return _resume_dict(row) if row else None
 
 
 def active_resume(engine):
-    with engine.connect() as conn:
-        row = conn.execute(sa.select(resumes).where(resumes.c.is_active == sa.true())
-                           .order_by(resumes.c.id.desc())).first()
+    row = engine.fetchone("SELECT * FROM resumes WHERE is_active = 1 ORDER BY id DESC LIMIT 1")
     return _resume_dict(row) if row else None
 
 
@@ -240,9 +256,9 @@ def activate_resume(engine, resume_id, apply_skills=True):
     resume = get_resume(engine, resume_id)
     if not resume:
         return None
-    with engine.begin() as conn:
-        conn.execute(sa.update(resumes).values(is_active=False))
-        conn.execute(sa.update(resumes).where(resumes.c.id == resume_id).values(is_active=True))
+    with engine.transaction() as tx:
+        tx.execute("UPDATE resumes SET is_active = 0")
+        tx.execute("UPDATE resumes SET is_active = 1 WHERE id = ?", (resume_id,))
     if apply_skills and resume["skills"]:
         set_config(engine, "skills", resume["skills"])
     return get_resume(engine, resume_id)
@@ -266,7 +282,7 @@ def configure_from_resume(engine, skills=None, queries=None, experience_years=No
         search["queries"] = list(queries)
         changes["queries"] = list(queries)
     if isinstance(experience_years, (int, float)) and experience_years >= 0:
-        years = min(15, max(1, round(experience_years)))
+        years = rounded_experience(experience_years)
         search["max_experience_years"] = years
         changes["max_experience_years"] = years
         filters = get_config(engine, "filters", {}) or {}
@@ -304,9 +320,8 @@ class SeenCache:
 
     @classmethod
     def load(cls, engine):
-        with engine.connect() as conn:
-            rows = conn.execute(sa.select(jobs.c.job_key, jobs.c.title, jobs.c.company)).all()
-        return cls((r.job_key for r in rows), ((_norm(r.title), _norm(r.company)) for r in rows))
+        rows = engine.fetchall("SELECT job_key, title, company FROM jobs")
+        return cls((r["job_key"] for r in rows), ((_norm(r["title"]), _norm(r["company"])) for r in rows))
 
     def has_key(self, key):
         return key in self.keys
@@ -334,16 +349,6 @@ class SeenCache:
 # JOB WRITES
 # ============================================================
 
-def _insert_ignore(engine):
-    if engine.dialect.name == "sqlite":
-        from sqlalchemy.dialects.sqlite import insert
-        return insert(jobs).on_conflict_do_nothing(index_elements=["job_key"])
-    if engine.dialect.name == "mysql":
-        from sqlalchemy.dialects.mysql import insert
-        return insert(jobs).prefix_with("IGNORE")
-    return sa.insert(jobs)
-
-
 def save_job(conn, job):
     """Insert a job if new. Returns True if inserted, False if it already existed.
 
@@ -353,33 +358,34 @@ def save_job(conn, job):
     record = {field: job.get(field) for field in JOB_FIELDS}
     record["match_score"] = int(record.get("match_score") or 0)
     record["apply_status"] = record.get("apply_status") or "NEW"
-    record["job_key"] = make_job_key(job)
+    record["job_key"] = make_job_key(job)[:JOB_LENGTHS["job_key"]]
     record["scraped_at"] = job.get("scraped_at") or _now()
     record["scraped_date"] = job.get("scraped_date") or record["scraped_at"][:10]
     for column in ("title", "company", "location", "search_query", "posted_text", "apply_type"):
         if record.get(column):
-            record[column] = str(record[column])[:jobs.c[column].type.length or 500]
-    try:
-        with engine.begin() as connection:
-            result = connection.execute(_insert_ignore(engine), [record])
-        return result.rowcount == 1
-    except sa.exc.IntegrityError:
-        return False
+            record[column] = str(record[column])[:JOB_LENGTHS[column]]
+    record["title"] = record.get("title") or ""
+    record["source"] = record.get("source") or ""
+    columns = list(record)
+    statement = (f"{engine.insert_ignore} INTO jobs ({', '.join(columns)}) "
+                 f"VALUES ({', '.join('?' for _ in columns)})")
+    rowcount, _ = engine.execute(statement, [record[c] for c in columns])
+    return rowcount == 1
 
 
-def save_evaluated(conn, job):
+def save_evaluated(conn, job, strict=False):
     """Store an evaluated job as NEW (relevant) or FILTERED (kept only as memory).
 
     Returns True only for a newly inserted relevant job: that is what counts toward --total.
+    strict=True: jobs that don't state their experience requirement are FILTERED too.
     """
-    relevant = is_relevant(job)
+    relevant = is_relevant(job, strict)
     job["apply_status"] = "NEW" if relevant else "FILTERED"
     return save_job(conn, job) and relevant
 
 
 def key_exists(conn, job_key):
-    with conn.connect() as c:
-        return c.execute(sa.select(jobs.c.id).where(jobs.c.job_key == job_key).limit(1)).first() is not None
+    return conn.fetchone("SELECT id FROM jobs WHERE job_key = ? LIMIT 1", (job_key,)) is not None
 
 
 def job_exists(conn, job_url=None, title=None, company=None):
@@ -387,12 +393,17 @@ def job_exists(conn, job_url=None, title=None, company=None):
     if job_url and key_exists(conn, normalize_url(job_url)):
         return True
     if title and company:
-        with conn.connect() as c:
-            row = c.execute(sa.select(jobs.c.id).where(
-                sa.func.lower(sa.func.trim(jobs.c.title)) == _norm(title),
-                sa.func.lower(sa.func.trim(jobs.c.company)) == _norm(company)).limit(1)).first()
-        return row is not None
+        return conn.fetchone("SELECT id FROM jobs WHERE LOWER(TRIM(title)) = ? AND LOWER(TRIM(company)) = ? "
+                             "LIMIT 1", (_norm(title), _norm(company))) is not None
     return False
+
+
+def _update(engine, table, row_id, values):
+    """UPDATE <table> SET <values> WHERE id = row_id (column names come from code, never from users)."""
+    if not values:
+        return
+    assignments = ", ".join(f"{column} = ?" for column in values)
+    engine.execute(f"UPDATE {table} SET {assignments} WHERE id = ?", [*values.values(), row_id])
 
 
 def set_apply_status(conn, job_id, status, notes=None):
@@ -402,8 +413,7 @@ def set_apply_status(conn, job_id, status, notes=None):
     values = {"apply_status": status, "notes": notes}
     if status == "APPLIED":
         values["applied_at"] = _now()
-    with conn.begin() as c:
-        c.execute(sa.update(jobs).where(jobs.c.id == job_id).values(**values))
+    _update(conn, "jobs", job_id, values)
 
 
 def update_job(engine, job_id, apply_status=None, notes=None):
@@ -416,9 +426,7 @@ def update_job(engine, job_id, apply_status=None, notes=None):
         values["applied_at"] = _now() if apply_status == "APPLIED" else None
     if notes is not None:
         values["notes"] = notes
-    if values:
-        with engine.begin() as c:
-            c.execute(sa.update(jobs).where(jobs.c.id == job_id).values(**values))
+    _update(engine, "jobs", job_id, values)
     return get_job(engine, job_id)
 
 
@@ -426,15 +434,30 @@ def update_job(engine, job_id, apply_status=None, notes=None):
 # JOB READS (UI + Step 2)
 # ============================================================
 
-def _status_order():
-    return sa.case({"NEW": 0, "APPLIED": 1, "SKIPPED": 2}, value=jobs.c.apply_status, else_=3)
+_STATUS_ORDER = "CASE apply_status WHEN 'NEW' THEN 0 WHEN 'APPLIED' THEN 1 WHEN 'SKIPPED' THEN 2 ELSE 3 END"
+_ORDER_BY = f"ORDER BY scraped_date DESC, {_STATUS_ORDER}, match_score DESC, id DESC"
 
 
-def _actionable():
-    return sa.or_(
-        sa.and_(jobs.c.experience_decision.in_(ACTIONABLE_DECISIONS), jobs.c.resume_fit.in_(BEST_FITS),
-                jobs.c.apply_status != "FILTERED"),
-        jobs.c.apply_status == "APPLIED")
+def _in(values):
+    """'(?, ?, ?)' for an IN clause + the values as a list."""
+    values = list(values)
+    return "(" + ", ".join("?" for _ in values) + ")", values
+
+
+def _actionable(strict=False):
+    decisions, decision_params = _in(("SCRAPE_ELIGIBLE",) if strict else ACTIONABLE_DECISIONS)
+    fits, fit_params = _in(BEST_FITS)
+    return (f"((experience_decision IN {decisions} AND resume_fit IN {fits} AND apply_status != 'FILTERED') "
+            f"OR apply_status = 'APPLIED')", decision_params + fit_params)
+
+
+def _source_clause(sources):
+    """'google' also matches 'google:linkedin', 'google:company', ..."""
+    parts, params = [], []
+    for source in sources:
+        parts.append("(source = ? OR source LIKE ?)")
+        params += [source, f"{source}:%"]
+    return "(" + " OR ".join(parts) + ")", params
 
 
 def resolve_date(value, today=None):
@@ -451,117 +474,106 @@ def resolve_date(value, today=None):
 
 
 def job_conditions(filters=None):
-    """WHERE clauses for UI/export filters: date, source, fit, status, q, view."""
+    """WHERE clause for UI/export filters (date, source, fit, status, q, view, strict) -> (sql, params).
+
+    strict=True hides jobs whose experience requirement is not stated (REVIEW_UNKNOWN)."""
     filters = filters or {}
-    conditions = []
+    clauses, params = [], []
+
+    def add(clause, values=()):
+        clauses.append(clause)
+        params.extend(values)
+
     if filters.get("view", "actionable") != "all":
-        conditions.append(_actionable())
+        add(*_actionable(bool(filters.get("strict"))))
     day = resolve_date(filters.get("date"))
     if day:
-        conditions.append(jobs.c.scraped_date == day)
+        add("scraped_date = ?", [day])
     source = (filters.get("source") or "").strip()
-    if source:     # "google" also matches "google:linkedin", ...
-        conditions.append(sa.or_(jobs.c.source == source, jobs.c.source.like(f"{source}:%")))
+    if source:
+        add(*_source_clause([source]))
     if filters.get("fit"):
-        conditions.append(jobs.c.resume_fit == filters["fit"])
+        add("resume_fit = ?", [filters["fit"]])
     if filters.get("status"):
-        conditions.append(jobs.c.apply_status == filters["status"])
+        add("apply_status = ?", [filters["status"]])
     query = (filters.get("q") or "").strip().lower()
     if query:
         like = f"%{query}%"
-        conditions.append(sa.or_(sa.func.lower(jobs.c.title).like(like),
-                                 sa.func.lower(jobs.c.company).like(like),
-                                 sa.func.lower(jobs.c.matched_skills).like(like)))
-    return conditions
-
-
-def _ordered(statement):
-    return statement.order_by(jobs.c.scraped_date.desc(), _status_order(), jobs.c.match_score.desc(),
-                              jobs.c.id.desc())
+        add("(LOWER(title) LIKE ? OR LOWER(company) LIKE ? OR LOWER(matched_skills) LIKE ?)", [like] * 3)
+    return (" WHERE " + " AND ".join(clauses) if clauses else ""), params
 
 
 def query_jobs(engine, filters=None, page=1, page_size=PAGE_SIZE):
     """One page of jobs (no descriptions) + total count, sorted like the Excel sheet."""
     page, page_size = max(1, int(page)), max(1, min(200, int(page_size)))
-    conditions = job_conditions(filters)
-    with engine.connect() as conn:
-        total = conn.execute(sa.select(sa.func.count()).select_from(jobs).where(*conditions)).scalar()
+    where, params = job_conditions(filters)
+    with engine.transaction() as tx:
+        total = tx.scalar(f"SELECT COUNT(*) FROM jobs{where}", params)
         pages = max(1, -(-total // page_size))
         page = min(page, pages)          # filters changed / last row moved: never an empty page 2 of 1
-        rows = conn.execute(_ordered(sa.select(*_LIST_COLUMNS).where(*conditions))
-                            .limit(page_size).offset((page - 1) * page_size)).all()
-    return {"items": [dict(r._mapping) for r in rows], "total": total, "page": page,
-            "page_size": page_size, "pages": pages}
+        rows = tx.fetchall(f"SELECT {_LIST_COLUMNS} FROM jobs{where} {_ORDER_BY} LIMIT ? OFFSET ?",
+                           params + [page_size, (page - 1) * page_size])
+    return {"items": rows, "total": total, "page": page, "page_size": page_size, "pages": pages}
 
 
 def get_job(engine, job_id):
-    with engine.connect() as conn:
-        row = conn.execute(sa.select(jobs).where(jobs.c.id == job_id)).first()
-    return dict(row._mapping) if row else None
+    return engine.fetchone("SELECT * FROM jobs WHERE id = ?", (job_id,))
 
 
 def list_sources(engine):
-    with engine.connect() as conn:
-        return [r[0] for r in conn.execute(sa.select(jobs.c.source).distinct().order_by(jobs.c.source))]
+    return [r["source"] for r in engine.fetchall("SELECT DISTINCT source FROM jobs ORDER BY source")]
 
 
 def list_dates(engine, limit=30):
-    with engine.connect() as conn:
-        return [r[0] for r in conn.execute(sa.select(jobs.c.scraped_date).distinct()
-                                           .where(jobs.c.scraped_date.isnot(None))
-                                           .order_by(jobs.c.scraped_date.desc()).limit(limit))]
+    return [r["scraped_date"] for r in engine.fetchall(
+        "SELECT DISTINCT scraped_date FROM jobs WHERE scraped_date IS NOT NULL ORDER BY scraped_date DESC LIMIT ?",
+        (int(limit),))]
 
 
 def apply_queue(conn, sources=None, limit=10):
     """Best NEW, experience-eligible, strong/good-fit jobs, highest score first (Step 2)."""
-    statement = sa.select(jobs).where(jobs.c.apply_status == "NEW",
-                                      jobs.c.experience_decision == "SCRAPE_ELIGIBLE",
-                                      jobs.c.resume_fit.in_(BEST_FITS))
-    if sources:   # "google" also matches "google:linkedin", "google:company", ...
-        statement = statement.where(sa.or_(*[sa.or_(jobs.c.source == s, jobs.c.source.like(f"{s}:%"))
-                                             for s in sources]))
-    statement = statement.order_by(jobs.c.match_score.desc(), jobs.c.id.asc()).limit(int(limit))
-    with conn.connect() as c:
-        return [dict(r._mapping) for r in c.execute(statement)]
+    fits, params = _in(BEST_FITS)
+    where = f"apply_status = 'NEW' AND experience_decision = 'SCRAPE_ELIGIBLE' AND resume_fit IN {fits}"
+    if sources:
+        clause, source_params = _source_clause(sources)
+        where += f" AND {clause}"
+        params += source_params
+    return conn.fetchall(f"SELECT * FROM jobs WHERE {where} ORDER BY match_score DESC, id ASC LIMIT ?",
+                         params + [int(limit)])
 
 
 def kpis(engine, today=None):
     """Numbers for the UI cards."""
     today = (today or date.today()).isoformat()
-    count = sa.func.count()
+    fits, fit_params = _in(BEST_FITS)
     queries = {
-        "today_new": sa.select(count).select_from(jobs).where(jobs.c.scraped_date == today,
-                                                              jobs.c.apply_status == "NEW"),
-        "strong_new": sa.select(count).select_from(jobs).where(jobs.c.apply_status == "NEW",
-                                                               jobs.c.resume_fit == "STRONG_MATCH"),
-        "ready": sa.select(count).select_from(jobs).where(jobs.c.apply_status == "NEW",
-                                                          jobs.c.experience_decision == "SCRAPE_ELIGIBLE",
-                                                          jobs.c.resume_fit.in_(BEST_FITS)),
-        "applied": sa.select(count).select_from(jobs).where(jobs.c.apply_status == "APPLIED"),
-        "total": sa.select(count).select_from(jobs),
+        "today_new": ("scraped_date = ? AND apply_status = 'NEW'", [today]),
+        "strong_new": ("apply_status = 'NEW' AND resume_fit = 'STRONG_MATCH'", []),
+        "ready": (f"apply_status = 'NEW' AND experience_decision = 'SCRAPE_ELIGIBLE' AND resume_fit IN {fits}",
+                  fit_params),
+        "applied": ("apply_status = 'APPLIED'", []),
+        "total": ("1 = 1", []),
     }
-    with engine.connect() as conn:
-        return {name: conn.execute(q).scalar() for name, q in queries.items()}
+    with engine.transaction() as tx:
+        return {name: tx.scalar(f"SELECT COUNT(*) FROM jobs WHERE {where}", params)
+                for name, (where, params) in queries.items()}
 
 
 def status_counts(conn):
     """Counts for `main.py status`: totals, today's, and grouped lists of (value, count)."""
-    engine = conn
     counts = {}
-    with engine.connect() as c:
+    today = date.today().isoformat()
+    actionable, actionable_params = _actionable()
+    with conn.transaction() as tx:
         for column in ("source", "experience_decision", "resume_fit", "apply_status"):
-            col = jobs.c[column]
-            rows = c.execute(sa.select(sa.func.coalesce(col, "-"), sa.func.count())
-                             .group_by(sa.func.coalesce(col, "-")).order_by(sa.func.count().desc())).all()
-            counts[column] = [(value, n) for value, n in rows]
-        today = date.today().isoformat()
-        counts["total"] = c.execute(sa.select(sa.func.count()).select_from(jobs)).scalar()
-        counts["today_total"] = c.execute(sa.select(sa.func.count()).select_from(jobs)
-                                          .where(jobs.c.scraped_date == today)).scalar()
-        counts["today_new"] = c.execute(sa.select(sa.func.count()).select_from(jobs)
-                                        .where(jobs.c.scraped_date == today, jobs.c.apply_status == "NEW")).scalar()
-        counts["sheet_rows"] = c.execute(sa.select(sa.func.count()).select_from(jobs)
-                                         .where(_actionable())).scalar()
+            rows = tx.fetchall(f"SELECT COALESCE({column}, '-') AS value, COUNT(*) AS n FROM jobs "
+                               f"GROUP BY COALESCE({column}, '-') ORDER BY COUNT(*) DESC")
+            counts[column] = [(r["value"], r["n"]) for r in rows]
+        counts["total"] = tx.scalar("SELECT COUNT(*) FROM jobs")
+        counts["today_total"] = tx.scalar("SELECT COUNT(*) FROM jobs WHERE scraped_date = ?", (today,))
+        counts["today_new"] = tx.scalar("SELECT COUNT(*) FROM jobs WHERE scraped_date = ? AND apply_status = 'NEW'",
+                                        (today,))
+        counts["sheet_rows"] = tx.scalar(f"SELECT COUNT(*) FROM jobs WHERE {actionable}", actionable_params)
     return counts
 
 
@@ -570,18 +582,23 @@ def status_counts(conn):
 # ============================================================
 
 def create_run(engine, sources, params, total_target):
-    with engine.begin() as conn:
-        result = conn.execute(sa.insert(scrape_runs).values(
-            started_at=_now(), sources_json=json.dumps(sources), params_json=json.dumps(params),
-            total_target=total_target, total_saved=0, total_filtered=0, status="RUNNING"))
-        return result.inserted_primary_key[0]
+    _, run_id = engine.execute(
+        "INSERT INTO scrape_runs (started_at, sources_json, params_json, total_target, total_saved, "
+        "total_filtered, status) VALUES (?, ?, ?, ?, 0, 0, 'RUNNING')",
+        (_now(), json.dumps(sources), json.dumps(params), total_target))
+    return run_id
+
+
+_RUN_COLUMNS = {"finished_at", "status", "total_saved", "total_filtered", "total_target", "error_message"}
 
 
 def update_run(engine, run_id, **values):
     if run_id is None:
         return
-    with engine.begin() as conn:
-        conn.execute(sa.update(scrape_runs).where(scrape_runs.c.id == run_id).values(**values))
+    unknown = set(values) - _RUN_COLUMNS
+    if unknown:
+        raise ValueError(f"Unknown scrape_runs columns: {sorted(unknown)}")
+    _update(engine, "scrape_runs", run_id, values)
 
 
 def finish_run(engine, run_id, status, saved, filtered, error=None):
@@ -590,11 +607,8 @@ def finish_run(engine, run_id, status, saved, filtered, error=None):
 
 
 def list_runs(engine, limit=50):
-    with engine.connect() as conn:
-        rows = conn.execute(sa.select(scrape_runs).order_by(scrape_runs.c.id.desc()).limit(limit)).all()
     runs = []
-    for row in rows:
-        item = dict(row._mapping)
+    for item in engine.fetchall("SELECT * FROM scrape_runs ORDER BY id DESC LIMIT ?", (int(limit),)):
         item["sources"] = json.loads(item.pop("sources_json") or "[]")
         item["params"] = json.loads(item.pop("params_json") or "{}")
         runs.append(item)
@@ -603,9 +617,8 @@ def list_runs(engine, limit=50):
 
 def mark_stale_runs(engine):
     """Runs left RUNNING by a crashed/closed process -> FAILED (called at UI start)."""
-    with engine.begin() as conn:
-        conn.execute(sa.update(scrape_runs).where(scrape_runs.c.status == "RUNNING")
-                     .values(status="FAILED", finished_at=_now(), error_message="Interrupted (process ended)"))
+    engine.execute("UPDATE scrape_runs SET status = 'FAILED', finished_at = ?, error_message = ? "
+                   "WHERE status = 'RUNNING'", (_now(), "Interrupted (process ended)"))
 
 
 # ============================================================
@@ -631,9 +644,8 @@ _FILLS = {
 
 def sheet_rows(conn, filters=None):
     """Rows for the Jobs sheet (actionable by default), sorted date desc / NEW first / score desc."""
-    with conn.connect() as c:
-        rows = c.execute(_ordered(sa.select(*_LIST_COLUMNS).where(*job_conditions(filters)))).all()
-    return [dict(r._mapping) for r in rows]
+    where, params = job_conditions(filters)
+    return conn.fetchall(f"SELECT {_LIST_COLUMNS} FROM jobs{where} {_ORDER_BY}", params)
 
 
 def _row_values(job):

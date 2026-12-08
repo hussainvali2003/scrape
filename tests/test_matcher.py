@@ -56,7 +56,8 @@ def test_title_filter_keeps_relevant(title):
 
 
 def test_intern_toggle():
-    assert title_skip_reason("Java Intern", allow_intern=True) is None
+    assert title_skip_reason("Java Intern", allow_intern=True, rules=JAVA) is None
+    assert title_skip_reason("Java Intern", rules=JAVA) == "internship title"
 
 
 def test_match_resume_tiers():

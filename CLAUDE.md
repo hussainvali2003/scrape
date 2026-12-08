@@ -172,3 +172,62 @@ Redesign the UI to feel like a **modern, calm, easy-to-use job board** instead o
 4. **Verification**:
    - Add pytest tests for multi-domain resume parsing (SAP Functional Consultant, QA, Data Analyst, and multi-column/section fallback), dynamic `MatchRules` for non-Java profiles, `query_jobs` page clamping + `page_size`, and `POST /api/resumes/upload` auto-configuration.
    - Run `python -m py_compile` and `python -m pytest` and confirm UI JS syntax is valid.
+
+---
+
+## 9. Windows Smart App Control Fix (Remove SQLAlchemy) & Filter Accuracy
+
+1. **Eliminate SQLAlchemy `.pyd` Blockers (`core/db.py`, `core/storage.py`, `requirements.txt`, `start.bat`, `start.sh`)**:
+   - Windows 11 Smart App Control blocks SQLAlchemy's unsigned `_collections_cy.pyd` binary wheel on fresh user laptops.
+   - **Fix**: Remove `sqlalchemy` completely from `requirements.txt`, `core/db.py`, `core/storage.py`, and `tests/`.
+   - Implement a lightweight, fast, pure-Python database layer in `core/db.py` using:
+     - **`sqlite3`** (Python stdlib, `WAL` mode, `check_same_thread=False`, `timeout=30`) as default.
+     - **`pymysql`** (pure Python, `DictCursor`, lightweight thread-safe `queue.Queue` pool with `ping(reconnect=True)`) when `DB_URL` or `MYSQL_*` env vars are configured.
+   - Keep the exact same 4-table schema (`resumes`, `app_config`, `scrape_runs`, `jobs`), safe column migrations, indexes, `describe()`, `SeenCache`, `query_jobs()`, `apply_queue()`, and single-sheet Excel export — using clean parameterized SQL (`?` / `%s` handled in one small query helper).
+   - Also in `start.bat` (and `start.sh`): update the import check to remove `sqlalchemy`, and clean up unused `greenlet/tests/*.pyd` test files after `pip install` so Windows Smart App Control never warns on `_test_extension_cpp.pyd`.
+
+2. **Matcher & Resume Accuracy Fixes (from live SAP/Java tests)**:
+   - In `core/matcher.py`:
+     - Add `"java"`, `"spring"`, `"spring boot"`, `"react"`, `"angular"`, `"full stack"`, `"fullstack"` to `DEFAULT_OFF_STACK_KEYWORDS` (remember `MatchRules` automatically drops any keyword matching the active user's skills, so Java/React resumes still keep them, while SAP/QA/Data resumes automatically skip unrelated Java/Full-Stack spam in 0 ms!).
+     - Normalize hyphens/spaces in `keyword_pattern()` (e.g. `Order-to-Cash` matches both `"Order-to-Cash"` and `"Order to Cash"`).
+     - If the job **title** directly contains the candidate's #1 primary skill (e.g. `"SAP SD"` in `"SAP SD Consultant"`) and the JD mentions at least one skill, ensure it is at least `GOOD_MATCH` instead of dropping at 28%.
+   - In `core/resume_parser.py`:
+     - Filter generic English stop-words (`"basic"`, `"good"`, `"strong"`, `"knowledge"`, `"experience"`, etc.) out of the Skills-section fallback parser so they never match unrelated JDs.
+     - Round extracted fractional experience like `1.4` up slightly (e.g. `math.ceil(exp)` when fractional `>= 0.3`, so `1.4` yrs sets `max_experience_years = 2` instead of `1`, preventing `1-3` and `2+` yr jobs from all being rejected).
+
+3. **Verification & Clean Repo**:
+   - Run `python -m py_compile` on all Python files and run `python -m pytest` (with `-p no:cacheprovider` / clean caches afterwards).
+   - Verify `start.bat` import checks work cleanly in a fresh venv without `sqlalchemy` and without leaving `output/`, `uploads/`, `browser_profile/`, or `__pycache__/` in the repo.
+
+---
+
+## 10. High-Precision Matching, Strict Experience, Multi-Way Search & Clean Setup UI
+
+1. **No Fake Starter Skills on Fresh Clones (`core/storage.py`, `web/static/index.html`)**:
+   - On a fresh database with no uploaded resume, `skills` and `search.queries` must start **empty (`[]`)** — do NOT show hardcoded random starter skills (`REST APIs`, `SQL`, `Docker`, etc.) on Setup & Resume.
+   - Show a clean, guided prompt (`"Upload your resume PDF to auto-detect your skills and job titles"`) and disable `Find Jobs` with a helpful link to Setup if `queries` is empty.
+
+2. **Cleaner, High-Signal Resume Skill & Title Extraction (`core/resume_parser.py`)**:
+   - **No noisy soft-skill / phrase bloat**: Stop extracting generic practices/phrases (`"Code Reviews"`, `"Performance Optimization"`, `"On-Premises Deployment"`, `"Hostinger deployment"`, `"Backup & recovery"`, `"Stakeholder Management"`, etc.) as matching skills.
+   - **Smart Core vs Secondary/Tool ranking**:
+     - Weight skills found in the **resume headline & summary** highest (`Core = 3`), primary stack technologies next, and secondary/supporting frontend/tools lower (`Tool = 1`) — e.g., on a Java Backend resume, `Java`, `Spring Boot`, `Microservices`, `Kafka`, `SQL` are `Core`, while `React.js` / `HTML` / `Git` are `Tool` or `Secondary`, NOT `Core`.
+     - Cap auto-extracted skills to the **top 15 cleanest technical/domain skills** (avoid 30+ chip walls).
+   - **Smarter `suggest_queries()` for multi-way searching**:
+     - Generate 4–6 targeted search variations combining the candidate's core skills and role (e.g., `["Java Backend Developer", "Java Developer", "Spring Boot Developer", "Backend Developer Java"]` or `["SAP SD Consultant", "SAP SD Functional Consultant", "SAP S/4HANA Consultant"]`).
+     - Exclude overly generic standalone titles (`"Associate Software Engineer"`, `"Software Engineer"`, `"Programmer"`, `"Analyst"`) when specific domain/stack skills exist, so LinkedIn/Naukri don't pull unrelated QA/Support/other-stack jobs.
+
+3. **Strict Experience & Skill Matching (`core/matcher.py`)**:
+   - **Catch experience without requiring the word "experience"**: Parse phrases like `"3+ years in Java"`, `"5-7 yrs building microservices"`, `"minimum 4 years with SAP SD"` even if `"experience"` isn't in that exact bullet (still guard against calendar years like `2021-2025` and numbers `> 25`).
+   - **Reject misleading wide upper-bound ranges**: For a configured `max_experience_years = E`, if a job states a range `min-max` (e.g., `2-7 Yrs` or `2-10 Yrs` when `E = 2`), reject it as `SKIP_EXPERIENCED` when `min >= E` and `max >= E + 4` (keeps `0-2`, `1-3`, `2-4`, `1-4`, skips `2-7`, `2-10`). Apply this in **both** `card_min_experience` / card-level pre-filtering (`naukri.py`) and `classify_experience`.
+   - **Optional strict experience mode**: Add a clear toggle `"Strict experience match (hide jobs where experience is not stated)"` (or keep `REVIEW_UNKNOWN` out of top `NEW` when strict mode is on, configurable in Search Preferences).
+   - **Accurate skill match**: Do not let generic Tool skills alone inflate unrelated jobs to `GOOD`/`STRONG`; require actual `Core` skill overlap from the active resume.
+
+4. **Clean, Uncongested `Setup & Resume` UI (`web/static/index.html`)**:
+   - Keep both left (`Your Resume & Skills`) and right (`Search Preferences` + `Browser Accounts`) cards compact, balanced in height, and visually clean:
+     - Group or compact skill chips cleanly (e.g., max 15 skills, compact spacing, or collapsible overflow beyond 10–12 chips) so the left column never stretches two screens tall.
+     - Keep `Browser Accounts` aligned neatly under `Search Preferences` in the right column so both columns look balanced.
+     - Keep `Jobs` tab and `Setup & Resume` crisp, spacious, and easy to scan.
+
+5. **Verification**:
+   - Add pytest tests for: fresh DB starts with empty skills/queries (no random starter skills), experience bullets without the word `"experience"` (`"4+ years in Java"`), wide-range rejection (`2-7 Yrs` for `exp=2`), headline-weighted Core skill ranking (`React.js` not Core on a Java Backend resume), noise-phrase exclusion, and multi-way query generation.
+   - Run `python -m py_compile` and `python -m pytest -p no:cacheprovider`, and keep the repo free of `output/`, `uploads/`, `browser_profile/`, and `__pycache__/`.

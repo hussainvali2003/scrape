@@ -30,16 +30,25 @@ _FRESHER_PATTERNS = [
     r"\bgraduate (?:engineer )?trainee\b",
 ]
 
+_UNIT = r"(?:years?|yrs?)"
+# (pattern, needs_context): patterns that already say "experience"/"minimum"/a range are trusted; a bare
+# "N+ years" or "N years" needs a requirement cue after it ("4+ years in Java", "3 yrs building APIs").
 _YEAR_PATTERNS = [
-    r"\b(\d+)\s*\+\s*years?\s+(?:of\s+)?(?:relevant\s+)?experience\b",          # 3+ years of experience
-    r"\b(\d+)\s*-\s*(\d+)\s+years?\s+(?:of\s+)?(?:relevant\s+)?experience\b",  # 3-5 years of experience
-    r"\b(\d+)\s+to\s+(\d+)\s+years?\s+(?:of\s+)?experience\b",                 # 3 to 5 years of experience
-    r"\bminimum\s+of?\s*(\d+)\s+years?\s+(?:of\s+)?experience\b",              # minimum 3 years of experience
-    r"\bat least\s+(\d+)\s+years?\s+(?:of\s+)?experience\b",                   # at least 3 years of experience
-    r"\b(\d+)\s+years?\s+(?:of\s+)?experience\b",                              # 3 years (of) experience
-    r"\b(\d+)\s*\+?\s*(?:-|to)\s*(\d+)\s*(?:years?|yrs?)\b",                   # 3-5 yrs / 3 to 5 years
-    r"\b(\d+)\s*\+\s*(?:years?|yrs?)\b",                                       # 3+ yrs
+    (rf"\b(\d+)\s*\+?\s*(?:-|to)\s*(\d+)\s*\+?\s*{_UNIT}\b", False),                     # 3-5 yrs / 3 to 5 years
+    (rf"\b(?:minimum|min\.?|at\s+least|atleast)\s+(?:of\s+)?(\d+)\s*\+?\s*{_UNIT}\b", False),  # minimum 4 years
+    (rf"\b(\d+)\s*\+?\s*{_UNIT}\s+(?:of\s+)?(?:relevant\s+|total\s+|hands[\s-]on\s+|proven\s+|"
+     rf"professional\s+|industry\s+|work\s+)?(?:experience|exp)\b", False),                # 3 years of experience
+    (rf"\bexperience\s*(?:of|:|-)?\s*(\d+)\s*\+?\s*{_UNIT}\b", False),                    # experience: 3 years
+    (rf"\b(\d+)\s*\+\s*{_UNIT}\b", True),                                                  # 4+ years in Java
+    (rf"\b(\d+)\s*{_UNIT}\b", True),                                                       # 4 years with SAP
 ]
+# After a bare "N years": words that make it a candidate requirement, not company history.
+_REQUIREMENT_CUE = re.compile(
+    r"^\s*(?:of\s+)?(?:in|with|on|using|building|developing|working|writing|designing|hands[\s-]on|as\s+an?|"
+    r"as|into|across|programming|coding|software|backend|frontend|java|python|sap|\w+\s+(?:development|"
+    r"experience|exposure))\b", re.IGNORECASE)
+_COMPANY_HISTORY = re.compile(r"\b(?:we|our|company|founded|since|history|legacy|serving|in\s+business|"
+                              r"warranty|old|age[ds]?|anniversary|journey)\b", re.IGNORECASE)
 
 _PREFERRED_WORDS = ("preferred", "preferably", "nice to have", "good to have", "desirable", "bonus")
 
@@ -49,26 +58,45 @@ def _normalize_dashes(text):
 
 
 def _find_requirements(text):
-    """Return [{years, preferred, evidence}] for every experience mention in text."""
+    """Return [{years, max_years, preferred, evidence}] for every experience requirement in text.
+
+    The word "experience" is not required ("4+ years in Java", "3-5 yrs building APIs", "minimum 4
+    years with SAP"), but calendar years (2021-2025), numbers above 25 and company history
+    ("our company has 30 years in business") are ignored.
+    """
     found = []
     for section in re.split(r"[\n.;]", text):
         section = section.strip()
-        if not section or not re.search(r"\bexp(?:erience[sd]?|\.)?\b", section):
+        if not section or not re.search(rf"\d\s*\+?\s*{_UNIT}\b", section):
+            continue
+        mentions_experience = re.search(r"\bexp(?:erience[sd]?|\.)?\b", section)
+        if not mentions_experience and _COMPANY_HISTORY.search(section):
             continue
         is_preferred = any(word in section for word in _PREFERRED_WORDS)
         claimed = []
-        for pattern in _YEAR_PATTERNS:
+        for pattern, needs_context in _YEAR_PATTERNS:
             for match in re.finditer(pattern, section):
                 # Prefer a complete range match over a number inside it.
                 if any(match.start() < end and start < match.end() for start, end in claimed):
                     continue
+                if needs_context and not mentions_experience \
+                        and not _REQUIREMENT_CUE.match(section[match.end():]):
+                    continue
                 claimed.append(match.span())
                 numbers = [int(v) for v in match.groups() if v is not None]
-                if not numbers or min(numbers) > _MAX_PLAUSIBLE_YEARS:
+                if not numbers or max(numbers) > _MAX_PLAUSIBLE_YEARS:
                     continue
-                # A range's lower bound is the minimum required experience.
-                found.append({"years": min(numbers), "preferred": is_preferred, "evidence": section})
+                low, high = min(numbers), max(numbers)
+                if high < low:
+                    continue
+                found.append({"years": low, "max_years": high, "preferred": is_preferred, "evidence": section})
     return found
+
+
+def range_too_senior(low, high, max_years):
+    """A wide mid-senior band like '2-7 Yrs' or '2-10 Yrs' for a 2-year candidate: the minimum is
+    already at your limit and the upper end is 4+ years above it (keeps 0-2, 1-3, 2-4, 1-4)."""
+    return high is not None and low >= max_years and high >= max_years + 4
 
 
 def classify_experience(description, max_years=MAX_EXPERIENCE_YEARS):
@@ -93,9 +121,11 @@ def classify_experience(description, max_years=MAX_EXPERIENCE_YEARS):
 
     highest = max(item["years"] for item in mandatory)
     evidence = "; ".join(dict.fromkeys(item["evidence"] for item in mandatory))
-    if highest <= max_years:
-        return "SCRAPE_ELIGIBLE", evidence
-    return "SKIP_EXPERIENCED", evidence
+    if highest > max_years:
+        return "SKIP_EXPERIENCED", evidence
+    if any(range_too_senior(item["years"], item["max_years"], max_years) for item in mandatory):
+        return "SKIP_EXPERIENCED", f"{evidence} (wide mid-senior range)"
+    return "SCRAPE_ELIGIBLE", evidence
 
 
 # ============================================================
@@ -119,7 +149,10 @@ DEFAULT_OFF_STACK_KEYWORDS = [
     "qa", "sdet", "test", "testing", "data analyst", "data scientist", "machine learning",
     "ml engineer", "salesforce", "sap", "ui/ux", "designer", "mern", "mean", "wordpress",
     "node", "servicenow", "pega", "guidewire", "avaloq",
+    "java", "spring", "spring boot", "react", "angular", "full stack", "fullstack",
 ]
+# Added to existing installs' stored filters once (see storage.seed_defaults); removals are respected after.
+OFF_STACK_ADDED_V2 = ["java", "spring", "spring boot", "react", "angular", "full stack", "fullstack"]
 
 # Off-stack keywords that belong together: when your resume keeps one (e.g. a QA resume keeps
 # "qa"), the rest of its family is kept too (so "SDET" / "Test Engineer" titles still show).
@@ -130,6 +163,8 @@ OFF_STACK_FAMILIES = [
     {"node", "mern", "mean"},
     {"ui/ux", "designer"},
     {"ios", "android", "flutter"},
+    {"java", "spring", "spring boot"},
+    {"full stack", "fullstack"},
 ]
 
 # Extra "this is my stack" title keywords. Your top two skills are always added automatically.
@@ -162,7 +197,9 @@ def keyword_pattern(keyword):
     keyword = (keyword or "").strip()
     if _REGEX_HINT.search(keyword):
         return keyword
-    body = r"\s+".join(re.escape(part) for part in keyword.lower().split())
+    # "Order-to-Cash" == "Order to Cash" == "order - to - cash": hyphens and spaces are interchangeable
+    parts = [part for part in re.split(r"[\s\-–—]+", keyword.lower()) if part]
+    body = r"[\s\-–—]+".join(re.escape(part) for part in parts)
     prefix = r"\b" if re.match(r"\w", keyword) else ""
     suffix = r"\b" if re.search(r"\w$", keyword) else ""
     return f"{prefix}{body}{suffix}"
@@ -182,12 +219,23 @@ def _stem(word):
     return word[:5] if len(word) >= 5 else word
 
 
+_SHORT_WORD_SUFFIXES = ("", "s", "es", "er", "ers", "ing", "ed")
+
+
+def _word_matches(word, skill_word):
+    """Long words: shared 5-letter stem ('analyst' ~ 'analysis'). Short words: the same word or a plain
+    inflection ('test' ~ 'testing'), never a longer word ('java' is not 'javascript')."""
+    if len(word) >= 5:
+        return skill_word.startswith(_stem(word))
+    return any(skill_word == word + suffix for suffix in _SHORT_WORD_SUFFIXES)
+
+
 def _stem_match(keyword, skill_name):
     """'test' ~ 'Manual Testing', 'data analyst' ~ 'Data Analysis': every keyword word
-    (stemmed) starts some word of the skill name."""
+    matches some word of the skill name."""
     words = re.findall(r"[a-z0-9#+.]+", keyword.lower())
     skill_words = re.findall(r"[a-z0-9#+.]+", skill_name.lower())
-    return bool(words) and all(any(sw.startswith(_stem(w)) for sw in skill_words) for w in words)
+    return bool(words) and all(any(_word_matches(w, sw) for sw in skill_words) for w in words)
 
 
 class MatchRules:
@@ -280,6 +328,7 @@ def match_resume(title, description, rules=None):
     Returns (fit, match_score 0-100, matched_skills comma string).
     STRONG: primary skill + one of the next two core skills, score >= 50.
     GOOD:   primary or second core skill, score >= 30.
+    Nothing is GOOD/STRONG without at least one Core (weight 3) skill of yours in the job.
     """
     rules = rules or DEFAULT_RULES
     combined = f"{title}\n{description}"
@@ -294,6 +343,10 @@ def match_resume(title, description, rules=None):
     has_secondary = any(name in matched for name in rules.secondary)
     has_second_core = any(name in matched for name in rules.secondary[:1])
 
+    core = {name for name, _, weight in rules.skills if weight >= 3}
+    has_core = not core or any(name in core for name in matched)
+    if not has_core:                 # only supporting skills overlap: never GOOD/STRONG
+        return ("PARTIAL_MATCH" if match_score >= 20 else "LOW_MATCH"), match_score, ", ".join(matched)
     if has_primary and has_secondary and match_score >= 50:
         fit = "STRONG_MATCH"
     elif (has_primary or has_second_core) and match_score >= 30:
@@ -302,17 +355,52 @@ def match_resume(title, description, rules=None):
         fit = "PARTIAL_MATCH"
     else:
         fit = "LOW_MATCH"
+    if fit in ("PARTIAL_MATCH", "LOW_MATCH") and _title_names_primary(title, description, rules):
+        fit = "GOOD_MATCH"            # e.g. "SAP SD Consultant" for an SAP SD resume, thin JD
     return fit, match_score, ", ".join(matched)
+
+
+def _title_names_primary(title, description, rules):
+    """The title contains your #1 skill and the description mentions at least one of your skills."""
+    patterns = {name: regex for name, regex, _ in rules.skills}
+    primary = [patterns[name] for name in rules.primary if name in patterns]
+    return (any(regex.search(title or "") for regex in primary)
+            and any(regex.search(description or "") for _, regex, _ in rules.skills))
 
 
 # ============================================================
 # CARD-LEVEL CHECKS (before opening a job page)
 # ============================================================
 
+def card_experience_range(text):
+    """(min, max) years from a card label: '3-6 Yrs' -> (3, 6), '2+ years' -> (2, None),
+    '4 yrs' -> (4, 4). None if absent."""
+    match = re.search(r"(\d+)\s*(\+|-|–|to)?\s*(\d+)?\s*(?:yrs?|years?)", (text or "").lower())
+    if not match:
+        return None
+    low = int(match.group(1))
+    if match.group(3):
+        return low, int(match.group(3))
+    return low, (None if match.group(2) == "+" else low)
+
+
 def card_min_experience(text):
     """Minimum years from a card label like '3-6 Yrs', '2+ years', '0 - 2 yrs'. None if absent."""
-    match = re.search(r"(\d+)\s*(?:\+|-|–|to)?\s*(?:\d+)?\s*(?:yrs?|years?)", (text or "").lower())
-    return int(match.group(1)) if match else None
+    found = card_experience_range(text)
+    return found[0] if found else None
+
+
+def card_experience_skip_reason(text, max_years):
+    """Why a card's experience label rules the job out ('3-6 Yrs' or '2-7 Yrs' for 2 years), else None."""
+    found = card_experience_range(text)
+    if not found:
+        return None
+    low, high = found
+    if low > max_years:
+        return f"experience {text.strip()} > {max_years} yrs"
+    if range_too_senior(low, high, max_years):
+        return f"experience {text.strip()} is a mid-senior range"
+    return None
 
 
 def posted_age_days(posted_text):
@@ -336,9 +424,13 @@ def is_fresh(posted_text, days):
     return age is None or age <= days
 
 
-def is_relevant(job):
-    """Actionable job: not too senior, strong/good resume fit. Drives NEW vs FILTERED."""
-    return (job.get("experience_decision") in ("SCRAPE_ELIGIBLE", "REVIEW_UNKNOWN")
+def is_relevant(job, strict=False):
+    """Actionable job: not too senior, strong/good resume fit. Drives NEW vs FILTERED.
+
+    strict=True (Strict experience setting): the job must also state a fitting experience range.
+    """
+    decisions = ("SCRAPE_ELIGIBLE",) if strict else ("SCRAPE_ELIGIBLE", "REVIEW_UNKNOWN")
+    return (job.get("experience_decision") in decisions
             and job.get("resume_fit") in ("STRONG_MATCH", "GOOD_MATCH"))
 
 

@@ -56,7 +56,7 @@ if not exist "venv\Scripts\python.exe" (
 )
 
 :: 4. Install dependencies if any package is missing
-venv\Scripts\python.exe -c "import fastapi, uvicorn, multipart, sqlalchemy, pymysql, pypdf, pymupdf, openpyxl, httpx, playwright" >nul 2>nul
+venv\Scripts\python.exe -c "import fastapi, uvicorn, multipart, pymysql, pypdf, pymupdf, openpyxl, httpx, playwright" >nul 2>nul
 if %errorlevel% neq 0 (
     echo Installing Python dependencies from requirements.txt...
     venv\Scripts\python.exe -m pip install --upgrade pip
@@ -67,6 +67,10 @@ if %errorlevel% neq 0 (
         exit /b 1
     )
 )
+
+:: 4b. Remove unused compiled test binaries (greenlet ships *.pyd test extensions that Windows
+::     Smart App Control may warn about; JobHunt never loads them)
+if exist "venv\Lib\site-packages\greenlet\tests\*.pyd" del /q "venv\Lib\site-packages\greenlet\tests\*.pyd" >nul 2>nul
 
 :: 5. Install Playwright Chromium if missing
 venv\Scripts\python.exe -c "import os; from playwright.sync_api import sync_playwright; p=sync_playwright().start(); ex=p.chromium.executable_path; p.stop(); raise SystemExit(0 if os.path.exists(ex) else 1)" >nul 2>nul

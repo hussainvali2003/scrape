@@ -6,7 +6,6 @@ import sys
 from pathlib import Path
 
 import pytest
-import sqlalchemy as sa
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -98,10 +97,9 @@ def conn(engine):
     return engine
 
 
-def sql(engine, query, **params):
+def sql(engine, query, *params):
     """Run raw SQL in tests and return all rows."""
-    with engine.connect() as c:
-        return c.execute(sa.text(query), params).all()
+    return [tuple(row.values()) for row in engine.fetchall(query, params)]
 
 
 def make_job(**overrides):
