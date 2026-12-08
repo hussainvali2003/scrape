@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JobHunt</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .card { background:#fff; border:1px solid #e2e8f0; border-radius:.9rem; box-shadow:0 1px 2px rgba(15,23,42,.04); }
+  .field { border:1px solid #e2e8f0; border-radius:.55rem; padding:.42rem .65rem; font-size:.875rem; background:#fff; color:#0f172a; }
+  .field:focus { outline:2px solid #c7d2fe; border-color:#818cf8; }
+  .lbl { display:block; font-size:.72rem; font-weight:500; color:#64748b; margin-bottom:.25rem; }
+  .btn { display:inline-flex; align-items:center; gap:.35rem; border-radius:.55rem; padding:.45rem .9rem; font-size:.875rem; font-weight:500; transition:.15s; white-space:nowrap; }
+  .btn-primary { background:#4f46e5; color:#fff; } .btn-primary:hover { background:#4338ca; }
+  .btn-danger { background:#e11d48; color:#fff; } .btn-danger:hover { background:#be123c; }
+  .btn-ghost { color:#475569; border:1px solid #e2e8f0; background:#fff; } .btn-ghost:hover { background:#f8fafc; }
+  .btn:disabled, .btn[disabled] { opacity:.4; cursor:not-allowed; pointer-events:none; }
+  .pg { min-width:2rem; justify-content:center; padding:.25rem .5rem; }
+  .pg.on { background:#4f46e5; color:#fff; border-color:#4f46e5; }
+  .icon-btn { width:1.9rem; height:1.9rem; display:inline-flex; align-items:center; justify-content:center; border-radius:.5rem;
+              border:1px solid #e2e8f0; color:#64748b; font-size:.8rem; background:#fff; transition:.15s; }
+  .icon-btn:hover { background:#f1f5f9; color:#0f172a; }
+  .icon-btn.on-applied { background:#059669; border-color:#059669; color:#fff; }
+  .icon-btn.on-skipped { background:#64748b; border-color:#64748b; color:#fff; }
+  .pill-toggle span { display:inline-block; padding:.38rem .8rem; border-radius:9999px; border:1px solid #e2e8f0; font-size:.82rem;
+                      color:#475569; cursor:pointer; user-select:none; transition:.15s; background:#fff; }
+  .pill-toggle input:checked + span { background:#eef2ff; border-color:#a5b4fc; color:#3730a3; font-weight:500; }
+  .chip { display:inline-flex; align-items:center; gap:.35rem; padding:.22rem .3rem .22rem .6rem; border-radius:9999px; font-size:.8rem; margin:.15rem .2rem .15rem 0; }
+  .chip button { width:1.1rem; height:1.1rem; border-radius:9999px; line-height:1; opacity:.6; }
+  .chip button:hover { opacity:1; background:rgba(0,0,0,.08); }
+  .w3 { background:#eef2ff; color:#3730a3; } .w2 { background:#f0f9ff; color:#075985; } .w1 { background:#f1f5f9; color:#475569; }
+  .tag { display:inline-block; padding:.1rem .45rem; border-radius:.4rem; font-size:.72rem; font-weight:500; white-space:nowrap; }
+  .tab { padding:.4rem .95rem; border-radius:9999px; font-size:.875rem; color:#475569; font-weight:500; }
+  .tab:hover { color:#0f172a; } .tab.active { background:#eef2ff; color:#3730a3; }
+  mark.skill { background:#fef08a; padding:0 .12rem; border-radius:.2rem; }
+  details > summary { list-style:none; cursor:pointer; } details > summary::-webkit-details-marker { display:none; }
+  details[open] .chev { transform:rotate(90deg); }
+  #log div { white-space:pre-wrap; }
+  .job-row:hover { background:#fafbff; }
+</style>
+</head>
+<body class="bg-slate-50 text-slate-800 text-sm antialiased">
+
+<!-- ============================== HEADER ============================== -->
+<header class="bg-white/90 backdrop-blur border-b border-slate-200 sticky top-0 z-30">
+  <div class="max-w-6xl mx-auto px-4 h-14 flex items-center gap-4">
+    <div class="flex items-center gap-2 font-semibold text-base text-slate-900">
+      <span class="w-7 h-7 rounded-lg bg-indigo-600 text-white flex items-center justify-center text-sm">J</span>JobHunt
+    </div>
+    <nav class="flex gap-1 ml-4">
+      <button data-tab="jobs" class="tab active">Jobs</button>
+      <button data-tab="setup" class="tab">Setup &amp; Resume</button>
+      <button data-tab="history" class="tab">History</button>
+    </nav>
+    <span id="dbPill" class="ml-auto tag bg-slate-100 text-slate-500">…</span>
+  </div>
+</header>
+
+<!-- Browser verification banner -->
+<div id="actionBanner" class="hidden bg-amber-50 border-b border-amber-200 text-amber-900">
+  <div class="max-w-6xl mx-auto px-4 py-3 flex items-start gap-3">
+    <span class="text-xl leading-none">⚠️</span>
+    <div><div class="font-semibold">Action needed in the browser window</div>
+      <div id="actionText" class="text-sm"></div>
+      <div class="text-xs text-amber-700 mt-0.5">Solve it in the Chromium window that opened (sign in or complete the check). The search continues automatically.</div></div>
+  </div>
+</div>
+
+<div id="toast" class="hidden fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg shadow-lg text-white text-sm"></div>
+
+<main class="max-w-6xl mx-auto px-4 py-6">
+
+<!-- ============================== TAB: JOBS ============================== -->
+<section id="tab-jobs" class="space-y-5">
+
+  <!-- First-run welcome -->
+  <div id="welcome" class="hidden card p-6">
+    <h2 class="text-lg font-semibold text-slate-900">Welcome to JobHunt 👋</h2>
+    <p class="text-slate-500 mt-1">Find fresh jobs from LinkedIn, Naukri and Google Jobs, ranked against your resume.</p>
+    <div class="grid sm:grid-cols-2 gap-3 mt-4">
+      <div class="rounded-xl border border-slate-200 p-4"><div class="text-indigo-600 font-semibold">Step 1</div>
+        <div class="font-medium mt-1">Upload your resume PDF</div>
+        <div class="text-slate-500 text-xs mt-1">Your skills and target job titles are picked up automatically.</div></div>
+      <div class="rounded-xl border border-slate-200 p-4"><div class="text-indigo-600 font-semibold">Step 2</div>
+        <div class="font-medium mt-1">Click <b>Find Jobs</b></div>
+        <div class="text-slate-500 text-xs mt-1">A browser window opens; sign in to LinkedIn once if asked.</div></div>
+    </div>
+    <button id="goSetup" class="btn btn-primary mt-4">Upload resume →</button>
+  </div>
+
+  <!-- Scrape card -->
+  <div class="card p-4">
+    <div class="flex flex-wrap items-end gap-4">
+      <div>
+        <span class="lbl">Sources</span>
+        <div class="flex gap-1.5">
+          <label class="pill-toggle"><input type="checkbox" class="src sr-only" value="linkedin" checked><span>LinkedIn</span></label>
+          <label class="pill-toggle"><input type="checkbox" class="src sr-only" value="naukri" checked><span>Naukri</span></label>
+          <label class="pill-toggle"><input type="checkbox" class="src sr-only" value="google" checked><span>Google Jobs</span></label>
+        </div>
+      </div>
+      <label><span class="lbl">Jobs</span><input id="sTotal" type="number" min="1" max="500" class="field w-20"></label>
+      <label><span class="lbl">Posted</span>
+        <select id="sDays" class="field"><option value="1">Past 24h</option><option value="3">3 days</option><option value="7">7 days</option></select></label>
+      <button id="moreOptsBtn" class="text-xs text-slate-500 hover:text-slate-800 pb-2">⚙ More options</button>
+      <button id="runBtn" class="btn btn-primary ml-auto">Find Jobs</button>
+    </div>
+    <div id="moreOpts" class="hidden mt-4 pt-4 border-t border-slate-100 grid sm:grid-cols-4 gap-3">
+      <label><span class="lbl">Max experience (yrs)</span><input id="sExp" type="number" min="0" max="30" class="field w-full"></label>
+      <label><span class="lbl">Location</span><input id="sLoc" class="field w-full"></label>
+      <label class="sm:col-span-2"><span class="lbl">Custom job titles for this run (comma-separated)</span>
+        <input id="sQueries" class="field w-full" placeholder="Leave empty to use your saved titles"></label>
+    </div>
+    <div id="progressBox" class="hidden mt-4 pt-4 border-t border-slate-100">
+      <div class="flex items-center justify-between text-xs text-slate-600 mb-1.5">
+        <span id="progressText">Starting…</span>
+        <button id="logToggle" class="text-indigo-600 hover:underline">Show log</button>
+      </div>
+      <div class="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden"><div id="progressBar" class="bg-indigo-500 h-1.5 rounded-full transition-all" style="width:0%"></div></div>
+      <div id="log" class="hidden mt-3 max-h-56 overflow-auto bg-slate-900 text-slate-200 rounded-lg p-3 font-mono text-xs leading-relaxed"></div>
+    </div>
+  </div>
+
+  <div id="jobsArea" class="space-y-5">
+    <!-- KPIs -->
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-3" id="kpis"></div>
+
+    <!-- Filters + list -->
+    <div class="card">
+      <div class="p-3 flex flex-wrap items-end gap-2.5 border-b border-slate-100">
+        <label><span class="lbl">Date</span>
+          <select id="fDate" class="field"><option value="all">All</option><option value="today">Today</option>
+            <option value="yesterday">Yesterday</option><option value="pick">Pick date…</option></select></label>
+        <input id="fDatePick" type="date" class="hidden field">
+        <label><span class="lbl">Source</span>
+          <select id="fSource" class="field"><option value="">All sources</option><option value="linkedin">LinkedIn</option>
+            <option value="naukri">Naukri</option><option value="google">Google Jobs</option></select></label>
+        <label><span class="lbl">Status</span>
+          <select id="fStatus" class="field"><option value="">All</option><option value="NEW">To Review</option>
+            <option value="APPLIED">Applied</option><option value="SKIPPED">Skipped</option></select></label>
+        <label class="flex-1 min-w-[180px]"><span class="lbl">Search</span>
+          <input id="fQ" class="field w-full" placeholder="Title, company or skill"></label>
+        <button id="moreFiltersBtn" class="btn btn-ghost">More filters</button>
+        <button id="exportBtn" class="btn btn-ghost text-emerald-700">⬇ Export Excel</button>
+      </div>
+      <div id="moreFilters" class="hidden px-3 py-2.5 border-b border-slate-100 flex flex-wrap items-end gap-4 bg-slate-50/60">
+        <label><span class="lbl">Fit</span>
+          <select id="fFit" class="field"><option value="">Any fit</option><option value="STRONG_MATCH">Strong</option>
+            <option value="GOOD_MATCH">Good</option><option value="PARTIAL_MATCH">Partial</option><option value="LOW_MATCH">Low</option></select></label>
+        <label class="flex items-center gap-2 pb-2 text-slate-600"><input type="checkbox" id="fAll"> Include filtered-out jobs (too senior, off-stack, weak match)</label>
+      </div>
+
+      <div class="overflow-x-auto">
+        <table class="w-full text-left">
+          <thead class="text-[11px] uppercase tracking-wide text-slate-400"><tr>
+            <th class="px-4 py-2.5 font-medium">Match</th><th class="px-2 py-2.5 font-medium">Role &amp; Company</th>
+            <th class="px-2 py-2.5 font-medium">Source</th><th class="px-2 py-2.5 font-medium">Date</th>
+            <th class="px-2 py-2.5 font-medium">Skills</th><th class="px-4 py-2.5 font-medium text-right">Actions</th></tr></thead>
+          <tbody id="jobRows"></tbody>
+        </table>
+        <div id="emptyJobs" class="hidden py-14 text-center text-slate-400"></div>
+      </div>
+      <div class="flex items-center justify-between px-4 py-3 border-t border-slate-100 text-xs text-slate-500">
+        <div class="flex items-center gap-3">
+          <span id="pageInfo"></span>
+          <label class="flex items-center gap-1.5">Per page
+            <select id="pageSize" class="field !py-0.5 !px-1.5 text-xs"><option>20</option><option>50</option><option>100</option></select></label>
+        </div>
+        <div id="pager" class="flex items-center gap-1.5">
+          <button id="prevPage" class="btn btn-ghost !py-1">‹ Prev</button>
+          <span id="pageNums" class="flex items-center gap-1"></span>
+          <button id="nextPage" class="btn btn-ghost !py-1">Next ›</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================== TAB: SETUP ============================== -->
+<section id="tab-setup" class="hidden space-y-5">
+  <div class="grid lg:grid-cols-2 gap-5">
+
+    <!-- Card 1: resume -->
+    <div class="card p-5">
+      <h2 class="font-semibold text-slate-900">Your Resume</h2>
+      <p class="text-xs text-slate-500 mt-0.5">Jobs are ranked by the skills found in your resume.</p>
+      <div id="resumeInfo" class="mt-4"></div>
+      <div id="resumeSwitch" class="hidden mt-2 flex items-center gap-2 text-xs">
+        <span class="text-slate-500">Saved resumes:</span>
+        <select id="resumeSelect" class="field !py-1 text-xs flex-1 min-w-0"></select>
+      </div>
+      <div id="dropzone" class="mt-3 border-2 border-dashed border-slate-200 rounded-xl p-6 text-center text-slate-500 cursor-pointer hover:border-indigo-300 hover:bg-indigo-50/40 transition">
+        <div class="text-2xl">📄</div>
+        <div id="dropText" class="mt-1">Drop your resume PDF here or <span class="text-indigo-600 font-medium">browse</span></div>
+        <input id="resumeFile" type="file" accept="application/pdf" class="hidden">
+      </div>
+      <label class="mt-2 flex items-center gap-2 text-xs text-slate-600">
+        <input type="checkbox" id="autoConfigure" checked> Auto-apply extracted job titles &amp; experience to search settings</label>
+      <div id="suggested" class="hidden mt-3 p-3 bg-indigo-50 rounded-lg text-xs"></div>
+
+      <div class="mt-5">
+        <div class="flex items-baseline justify-between"><span class="lbl !mb-0">Skills used for matching</span>
+          <span class="text-[11px] text-slate-400">top 2 decide Strong / Good fit</span></div>
+        <div id="skillChips" class="mt-2"></div>
+        <div class="flex gap-2 mt-2">
+          <input id="newSkill" class="field flex-1" placeholder="e.g. Kubernetes">
+          <select id="newSkillWeight" class="field"><option value="3">Core</option><option value="2" selected>Secondary</option><option value="1">Tool</option></select>
+          <button id="addSkill" class="btn btn-ghost">+ Add skill</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Card 2: search preferences -->
+    <div class="card p-5">
+      <h2 class="font-semibold text-slate-900">Search Preferences</h2>
+      <p class="text-xs text-slate-500 mt-0.5">Defaults for every search. You can still change them per run on the Jobs tab.</p>
+      <div class="mt-4"><span class="lbl">Target job titles</span>
+        <div id="queryChips"></div>
+        <div class="flex gap-2 mt-2"><input id="newQuery" class="field flex-1" placeholder="e.g. Backend Developer">
+          <button id="addQuery" class="btn btn-ghost">+ Add</button></div></div>
+      <div class="grid grid-cols-2 gap-3 mt-4">
+        <label><span class="lbl">Location</span><input id="cLoc" class="field w-full"></label>
+        <label><span class="lbl">Max experience (yrs)</span><input id="cExp" type="number" min="0" class="field w-full"></label>
+        <label><span class="lbl">Posted within</span>
+          <select id="cDays" class="field w-full"><option value="1">Past 24h</option><option value="3">3 days</option><option value="7">7 days</option></select></label>
+        <label><span class="lbl">Jobs per search</span><input id="cTotal" type="number" min="1" class="field w-full"></label>
+      </div>
+      <div class="mt-4"><span class="lbl">Default sources</span>
+        <div class="flex gap-1.5">
+          <label class="pill-toggle"><input type="checkbox" class="csrc sr-only" value="linkedin"><span>LinkedIn</span></label>
+          <label class="pill-toggle"><input type="checkbox" class="csrc sr-only" value="naukri"><span>Naukri</span></label>
+          <label class="pill-toggle"><input type="checkbox" class="csrc sr-only" value="google"><span>Google Jobs</span></label>
+        </div></div>
+      <button id="saveSearch" class="btn btn-primary mt-5">Save preferences</button>
+    </div>
+  </div>
+
+  <!-- Browser accounts -->
+  <div class="card p-4 flex flex-wrap items-center gap-3">
+    <div class="flex-1 min-w-[260px]">
+      <div class="font-medium text-slate-900">Browser Accounts</div>
+      <div id="signInStatus" class="text-xs text-slate-500 mt-0.5">Sign in to LinkedIn (needed) and Naukri (optional) once; the browser remembers you for future searches.</div>
+    </div>
+    <button id="signInBtn" class="btn btn-ghost">Open Browser to Sign In (LinkedIn / Naukri)</button>
+  </div>
+
+  <!-- Advanced -->
+  <details class="card">
+    <summary class="p-4 flex items-center gap-2 font-medium text-slate-700">
+      <span class="chev transition-transform text-slate-400">▸</span> Advanced Settings
+      <span class="text-xs font-normal text-slate-400">title filters, Google boards, AI parsing, database</span>
+    </summary>
+    <div class="px-5 pb-5 grid lg:grid-cols-2 gap-6 border-t border-slate-100 pt-4">
+      <div class="space-y-4" id="filterEditors"></div>
+      <div class="space-y-5">
+        <div>
+          <span class="lbl">AI resume parsing (optional)</span>
+          <label class="flex items-center gap-2"><input type="checkbox" id="useAi"> Also use Gemini when I upload a resume</label>
+          <p id="aiHint" class="text-xs text-slate-500 mt-1"></p>
+        </div>
+        <div>
+          <span class="lbl">Database</span>
+          <div id="dbInfo"></div>
+          <p class="text-xs text-slate-500 mt-2">SQLite works out of the box. To use MySQL, copy <code>.env.example</code> to <code>.env</code>,
+            set <code>DB_URL=mysql+pymysql://user:pass@localhost:3306/jobs</code> (or the <code>MYSQL_*</code> values)
+            and restart <code>python main.py ui</code>. Tables are created automatically.</p>
+        </div>
+      </div>
+    </div>
+  </details>
+</section>
+
+<!-- ============================== TAB: HISTORY ============================== -->
+<section id="tab-history" class="hidden">
+  <div class="card">
+    <div class="flex items-center justify-between px-4 py-3 border-b border-slate-100">
+      <h2 class="font-semibold text-slate-900">Search history</h2>
+      <button id="refreshRuns" class="btn btn-ghost !py-1">Refresh</button>
+    </div>
+    <div class="overflow-x-auto"><table class="w-full text-left">
+      <thead class="text-[11px] uppercase tracking-wide text-slate-400"><tr>
+        <th class="px-4 py-2.5 font-medium">When</th><th class="px-2 py-2.5 font-medium">Sources</th>
+        <th class="px-2 py-2.5 font-medium">Search</th><th class="px-2 py-2.5 font-medium">New jobs</th>
+        <th class="px-2 py-2.5 font-medium">Filtered out</th><th class="px-4 py-2.5 font-medium">Status</th></tr></thead>
+      <tbody id="runRows"></tbody></table></div>
+  </div>
+</section>
+</main>
+
+<!-- JD drawer -->
+<div id="drawer" class="hidden fixed inset-0 z-40">
+  <div id="drawerBg" class="absolute inset-0 bg-slate-900/30"></div>
+  <aside class="absolute right-0 top-0 h-full w-full max-w-2xl bg-white shadow-2xl flex flex-col">
+    <div class="px-5 py-4 border-b border-slate-100 flex items-start gap-3">
+      <div class="flex-1 min-w-0"><div id="dTitle" class="font-semibold text-base text-slate-900"></div>
+        <div id="dSub" class="text-xs text-slate-500 mt-0.5"></div></div>
+      <button id="drawerClose" class="icon-btn" title="Close (Esc)">✕</button>
+    </div>
+    <div id="dMeta" class="px-5 py-3 border-b border-slate-100 text-xs text-slate-600 space-y-1.5"></div>
+    <div id="dBody" class="px-5 py-4 overflow-auto flex-1 whitespace-pre-wrap leading-relaxed text-slate-700"></div>
+  </aside>
+</div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => Array.from(document.querySelectorAll(s));
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const state = { page: 1, pageSize: [20, 50, 100].includes(+localStorage.getItem("pageSize")) ? +localStorage.getItem("pageSize") : 20, config: null, jobs: {}, lastSeq: 0, running: false, meta: null };
+
+const FIT = { STRONG_MATCH: ["Strong", "bg-emerald-50 text-emerald-700"], GOOD_MATCH: ["Good", "bg-amber-50 text-amber-700"],
+              PARTIAL_MATCH: ["Partial", "bg-slate-100 text-slate-600"], LOW_MATCH: ["Low", "bg-slate-100 text-slate-500"] };
+const SOURCE = { linkedin: ["LinkedIn", "bg-sky-50 text-sky-700"], naukri: ["Naukri", "bg-indigo-50 text-indigo-700"],
+                 google: ["Google", "bg-emerald-50 text-emerald-700"] };
+const WEIGHT = { 3: "Core", 2: "Secondary", 1: "Tool" };
+
+function sourceBadge(src) {
+  const [base, via] = (src || "").split(":");
+  const [name, cls] = SOURCE[base] || [base, "bg-slate-100 text-slate-600"];
+  const viaName = via ? (via === "company" ? "Company site" : via.charAt(0).toUpperCase() + via.slice(1)) : "";
+  return `<span class="tag ${cls}">${esc(name)}${viaName ? " · " + esc(viaName) : ""}</span>`;
+}
+function toast(msg, ok = true) {
+  const t = $("#toast"); t.textContent = msg;
+  t.className = `fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg shadow-lg text-white text-sm ${ok ? "bg-slate-900" : "bg-rose-600"}`;
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.add("hidden"), 3500);
+}
+async function api(path, opts = {}) {
+  const res = await fetch(path, opts);
+  if (!res.ok) {
+    let detail = res.statusText;
+    try { detail = (await res.json()).detail || detail; } catch (e) {}
+    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+  }
+  return res.json();
+}
+const jsonOpts = (method, body) => ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+const qs = (o) => new URLSearchParams(Object.entries(o).filter(([, v]) => v !== "" && v != null)).toString();
+const fail = (err) => toast(err.message, false);
+
+// ------------------------------------------------------------------ tabs
+function showTab(name) {
+  $$(".tab").forEach(x => x.classList.toggle("active", x.dataset.tab === name));
+  ["jobs", "setup", "history"].forEach(t => $(`#tab-${t}`).classList.toggle("hidden", t !== name));
+  if (name === "history") loadRuns().catch(fail);
+  if (name === "setup") loadConfig().catch(fail);
+}
+$$(".tab").forEach(b => b.onclick = () => showTab(b.dataset.tab));
+$("#goSetup").onclick = () => showTab("setup");
+
+// ------------------------------------------------------------------ jobs: meta + list
+function filters() {
+  const d = $("#fDate").value === "pick" ? ($("#fDatePick").value || "all") : $("#fDate").value;
+  return { date: d, source: $("#fSource").value, status: $("#fStatus").value, fit: $("#fFit").value,
+           q: $("#fQ").value.trim(), view: $("#fAll").checked ? "all" : "actionable" };
+}
+
+async function loadMeta() {
+  const m = await api("/api/meta"); state.meta = m;
+  const k = m.kpis;
+  $("#kpis").innerHTML = [["Today's New", k.today_new, "text-slate-900"], ["Strong Match", k.strong_new, "text-emerald-600"],
+    ["To Review", k.ready, "text-indigo-600"], ["Applied", k.applied, "text-sky-600"]]
+    .map(([label, n, c]) => `<div class="card px-4 py-3"><div class="text-xs text-slate-500">${label}</div>
+      <div class="text-2xl font-semibold mt-0.5 ${c}">${n}</div></div>`).join("");
+  const firstRun = !m.has_resume && k.total === 0;
+  $("#welcome").classList.toggle("hidden", !firstRun);
+  $("#jobsArea").classList.toggle("hidden", firstRun);
+  const pill = $("#dbPill");
+  pill.textContent = m.db.healthy ? (m.db.backend === "MySQL" ? "MySQL Connected" : "SQLite Ready") : `${m.db.backend} error`;
+  pill.className = `ml-auto tag ${m.db.healthy ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"}`;
+  pill.title = m.db.healthy ? m.db.url : m.db.error;
+}
+
+function skillPills(text) {
+  const skills = (text || "").split(",").map(s => s.trim()).filter(Boolean);
+  const shown = skills.slice(0, 4).map(s => `<span class="tag bg-slate-100 text-slate-600 mr-1 mb-1">${esc(s)}</span>`).join("");
+  const more = skills.length > 4 ? `<span class="tag text-slate-400" title="${esc(skills.slice(4).join(", "))}">+${skills.length - 4}</span>` : "";
+  return shown + more || '<span class="text-slate-300">–</span>';
+}
+
+function jobRow(j) {
+  const [fitName, fitCls] = FIT[j.resume_fit] || ["–", "bg-slate-100 text-slate-500"];
+  const applied = j.apply_status === "APPLIED", skipped = j.apply_status === "SKIPPED";
+  const statusTag = applied ? '<span class="tag bg-emerald-50 text-emerald-700 ml-1">Applied</span>'
+    : skipped ? '<span class="tag bg-slate-100 text-slate-500 ml-1">Skipped</span>'
+    : j.apply_status === "FILTERED" ? '<span class="tag bg-slate-100 text-slate-400 ml-1">Filtered</span>' : "";
+  const checkJd = j.experience_decision === "REVIEW_UNKNOWN" ? '<span class="tag bg-amber-50 text-amber-700 ml-1" title="Experience not stated: check the JD">check JD</span>' : "";
+  const sub = [j.posted_text, j.apply_type].filter(Boolean).map(esc).join(" · ");
+  return `<tr class="job-row border-t border-slate-100 align-top ${skipped ? "opacity-50" : ""}" data-id="${j.id}">
+    <td class="px-4 py-3 whitespace-nowrap"><div class="font-semibold text-slate-900">${j.match_score}%</div>
+      <span class="tag ${fitCls}">${fitName}</span></td>
+    <td class="px-2 py-3 max-w-sm">
+      ${j.job_url ? `<a href="${esc(j.job_url)}" target="_blank" rel="noopener" class="font-medium text-slate-900 hover:text-indigo-700">${esc(j.title)}</a>`
+                  : `<span class="font-medium text-slate-900">${esc(j.title)}</span>`}${checkJd}${statusTag}
+      <div class="text-xs text-slate-500 mt-0.5">${esc([j.company, j.location].filter(Boolean).join(" · "))}</div></td>
+    <td class="px-2 py-3">${sourceBadge(j.source)}<div class="text-xs text-slate-400 mt-1">${sub}</div></td>
+    <td class="px-2 py-3 text-xs text-slate-500 whitespace-nowrap">${esc(j.scraped_date)}</td>
+    <td class="px-2 py-3 max-w-[220px]">${skillPills(j.matched_skills)}</td>
+    <td class="px-4 py-3"><div class="flex items-center justify-end gap-1.5">
+      ${j.job_url ? `<a href="${esc(j.job_url)}" target="_blank" rel="noopener" class="btn btn-primary !px-3 !py-1 text-xs">Apply ↗</a>` : ""}
+      <button class="icon-btn ${applied ? "on-applied" : ""}" data-act="APPLIED" title="${applied ? "Undo applied" : "Mark applied"}">✓</button>
+      <button class="icon-btn ${skipped ? "on-skipped" : ""}" data-act="SKIPPED" title="${skipped ? "Undo skip" : "Skip"}">✕</button>
+      <button class="icon-btn !w-auto px-2 text-xs font-medium" data-act="jd" title="View job description">JD</button>
+    </div></td></tr>`;
+}
+
+async function loadJobs() {
+  const data = await api(`/api/jobs?${qs({ ...filters(), page: state.page, page_size: state.pageSize })}`);
+  state.page = data.page;                                   // the server clamps it (e.g. after filtering)
+  state.jobs = Object.fromEntries(data.items.map(j => [j.id, j]));
+  $("#jobRows").innerHTML = data.items.map(jobRow).join("");
+  const empty = $("#emptyJobs");
+  empty.classList.toggle("hidden", data.items.length > 0);
+  const anyFilter = Object.entries(filters()).some(([k, v]) => v && !(k === "date" && v === "all") && !(k === "view" && v === "actionable"));
+  empty.innerHTML = anyFilter ? "No jobs match these filters."
+    : 'No jobs yet. Click <b class="text-slate-600">Find Jobs</b> above to start your first search.';
+  $("#pageInfo").textContent = data.total ? `${data.total} jobs · page ${data.page} of ${data.pages}` : "";
+  $("#prevPage").disabled = data.page <= 1; $("#nextPage").disabled = data.page >= data.pages;
+  $("#pager").classList.toggle("hidden", data.pages <= 1);
+  $("#pageNums").innerHTML = pageList(data.page, data.pages).map(n => n === "…" ? '<span class="px-1 text-slate-400">…</span>'
+    : `<button class="btn btn-ghost pg ${n === data.page ? "on" : ""}" data-page="${n}">${n}</button>`).join("");
+}
+function pageList(page, pages) {          // 1 … 4 5 6 … 12
+  const keep = new Set([1, pages, page - 1, page, page + 1].filter(n => n >= 1 && n <= pages));
+  const out = []; let last = 0;
+  [...keep].sort((a, b) => a - b).forEach(n => { if (n - last > 1) out.push(n - last === 2 ? n - 1 : "…"); out.push(n); last = n; });
+  return out;
+}
+async function goToPage(n) {
+  state.page = n;
+  try { await loadJobs(); } catch (err) { return fail(err); }
+  ($("#jobRows").closest(".card") || $("#jobRows")).scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+$("#jobRows").addEventListener("click", async (e) => {
+  const btn = e.target.closest("button[data-act]"); if (!btn) return;
+  const id = btn.closest("tr").dataset.id, act = btn.dataset.act;
+  if (act === "jd") return openJd(id).catch(fail);
+  const job = state.jobs[id];
+  const status = job.apply_status === act ? "NEW" : act;          // clicking again undoes
+  try {
+    const updated = await api(`/api/jobs/${id}`, jsonOpts("PATCH", { apply_status: status }));
+    state.jobs[id] = { ...job, ...updated };
+    if (filters().status) loadJobs(); else btn.closest("tr").outerHTML = jobRow(state.jobs[id]);
+    toast(status === "NEW" ? "Moved back to To Review" : status === "APPLIED" ? "Marked as applied" : "Skipped");
+    loadMeta();
+  } catch (err) { fail(err); }
+});
+
+async function openJd(id) {
+  const j = await api(`/api/jobs/${id}`);
+  const [fitName, fitCls] = FIT[j.resume_fit] || ["–", ""];
+  $("#dTitle").textContent = j.title;
+  $("#dSub").textContent = [j.company, j.location, j.posted_text].filter(Boolean).join(" · ");
+  $("#dMeta").innerHTML = `<div class="flex flex-wrap items-center gap-2"><b class="text-slate-900">${j.match_score}%</b>
+      <span class="tag ${fitCls}">${fitName}</span>${sourceBadge(j.source)}
+      ${j.apply_type ? `<span class="tag bg-slate-100 text-slate-600">${esc(j.apply_type)}</span>` : ""}
+      ${j.job_url ? `<a class="btn btn-primary !px-3 !py-1 text-xs ml-auto" target="_blank" rel="noopener" href="${esc(j.job_url)}">Apply ↗</a>` : ""}</div>
+    <div><span class="text-slate-400">Experience:</span> ${esc(j.experience_evidence || "not stated")}</div>
+    <div><span class="text-slate-400">Matched skills:</span> ${esc(j.matched_skills || "none")}</div>`;
+  $("#dBody").innerHTML = j.segments.map(([t, skill]) => skill ? `<mark class="skill" title="${esc(skill)}">${esc(t)}</mark>` : esc(t)).join("")
+    || '<span class="text-slate-400">No description saved for this job.</span>';
+  $("#drawer").classList.remove("hidden");
+}
+const closeDrawer = () => $("#drawer").classList.add("hidden");
+$("#drawerBg").onclick = closeDrawer; $("#drawerClose").onclick = closeDrawer;
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
+
+function refilter() { state.page = 1; loadJobs().catch(fail); }
+["#fSource", "#fStatus", "#fFit", "#fAll", "#fDatePick"].forEach(s => $(s).onchange = refilter);
+$("#fDate").onchange = () => { $("#fDatePick").classList.toggle("hidden", $("#fDate").value !== "pick"); refilter(); };
+let qTimer; $("#fQ").oninput = () => { clearTimeout(qTimer); qTimer = setTimeout(refilter, 300); };
+$("#prevPage").onclick = () => goToPage(state.page - 1);
+$("#nextPage").onclick = () => goToPage(state.page + 1);
+$("#pageNums").onclick = (e) => { const b = e.target.closest("button[data-page]"); if (b) goToPage(+b.dataset.page); };
+$("#pageSize").onchange = () => { state.pageSize = +$("#pageSize").value; localStorage.setItem("pageSize", state.pageSize); refilter(); };
+$("#exportBtn").onclick = () => { window.location = `/api/export?${qs(filters())}`; };
+$("#moreFiltersBtn").onclick = () => $("#moreFilters").classList.toggle("hidden");
+$("#moreOptsBtn").onclick = () => $("#moreOpts").classList.toggle("hidden");
+
+// ------------------------------------------------------------------ scraping + live progress (SSE)
+function setRunning(running) {
+  state.running = running;
+  const b = $("#runBtn");
+  b.textContent = running ? "■ Stop" : "Find Jobs";
+  b.className = `btn ml-auto ${running ? "btn-danger" : "btn-primary"}`;
+  if (running) $("#progressBox").classList.remove("hidden");
+}
+function updateProgress(st) {
+  const target = st.target || 0, saved = st.saved || 0;
+  $("#progressBar").style.width = target ? `${Math.min(100, Math.round(saved / target * 100))}%` : "0%";
+  const src = st.source ? ({ linkedin: "LinkedIn", naukri: "Naukri", google: "Google Jobs" }[st.source] || st.source) : "";
+  $("#progressText").innerHTML = st.running
+    ? `${st.stop_requested ? "Stopping…" : "Searching"}${src ? ` <b>${esc(src)}</b>` : ""} · <b>${saved}</b> / ${target} new jobs · ${st.filtered || 0} filtered out`
+    : `Last search ${esc((st.status || "finished").toLowerCase())} · ${saved} / ${target} new jobs · ${st.filtered || 0} filtered out`;
+  $("#actionBanner").classList.toggle("hidden", !st.action_required);
+  $("#actionText").textContent = st.action_required || "";
+  updateSignIn(st);
+}
+const SIGN_IN_IDLE = "Sign in to LinkedIn (needed) and Naukri (optional) once; the browser remembers you for future searches.";
+function updateSignIn(st) {
+  const b = $("#signInBtn"), busy = st.browser_open || st.running;
+  b.disabled = busy; b.classList.toggle("opacity-50", busy);
+  $("#signInStatus").innerHTML = st.browser_open
+    ? '<span class="text-indigo-700 font-medium">Browser open:</span> sign in to LinkedIn and Naukri in the Chromium window, then close that window.'
+    : st.running ? "Available when no search is running." : SIGN_IN_IDLE;
+}
+$("#signInBtn").onclick = async () => {
+  try {
+    await api("/api/browser/login", { method: "POST" });
+    updateSignIn({ browser_open: true });
+    toast("Opening the browser: sign in, then close the window");
+  } catch (err) { fail(err); }
+};
+function logLine(e) {
+  const div = document.createElement("div");
+  div.className = { error: "text-rose-300", action_required: "text-amber-300", job_saved: "text-emerald-300" }[e.type] || "";
+  div.textContent = `${e.time}  ${e.message}`;
+  const log = $("#log"); log.appendChild(div); log.scrollTop = log.scrollHeight;
+  while (log.children.length > 400) log.removeChild(log.firstChild);
+}
+let refreshTimer, statusTimer;
+function refreshSoon() { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => { loadJobs().catch(() => {}); loadMeta().catch(() => {}); }, 1500); }
+function statusSoon() {
+  clearTimeout(statusTimer);
+  statusTimer = setTimeout(async () => { const st = await api("/api/scrape/status"); updateProgress(st); setRunning(st.running); }, 250);
+}
+function connectEvents() {
+  const es = new EventSource(`/api/scrape/events?after=${state.lastSeq}`);
+  es.onmessage = (msg) => {
+    const e = JSON.parse(msg.data); state.lastSeq = e.seq; logLine(e);
+    if (e.type === "job_saved") refreshSoon();
+    if (e.type === "action_required") { $("#actionBanner").classList.remove("hidden"); $("#actionText").textContent = e.message; }
+    if (e.type === "browser_closed") toast(e.message);
+    if (e.type === "run_finished") { toast(e.message, e.status !== "FAILED"); loadJobs().catch(() => {}); loadMeta().catch(() => {}); }
+    statusSoon();
+  };
+  es.onerror = () => { es.close(); setTimeout(connectEvents, 3000); };
+}
+$("#runBtn").onclick = async () => {
+  if (state.running) {
+    try { await api("/api/scrape/stop", { method: "POST" }); toast("Stopping after the current job…"); statusSoon(); } catch (err) { fail(err); }
+    return;
+  }
+  const queries = $("#sQueries").value.split(",").map(s => s.trim()).filter(Boolean);
+  const body = { sources: $$(".src:checked").map(c => c.value), total: +$("#sTotal").value, days: +$("#sDays").value,
+                 exp: $("#sExp").value === "" ? null : +$("#sExp").value, location: $("#sLoc").value.trim() || null,
+                 queries: queries.length ? queries : null };
+  if (!body.sources.length) return toast("Pick at least one source", false);
+  try {
+    await api("/api/scrape", jsonOpts("POST", body));
+    $("#log").innerHTML = ""; setRunning(true);
+    updateProgress({ running: true, target: body.total, saved: 0, filtered: 0 });
+    toast("Search started: a browser window will open");
+  } catch (err) { fail(err); }
+};
+$("#logToggle").onclick = () => { const h = $("#log").classList.toggle("hidden"); $("#logToggle").textContent = h ? "Show log" : "Hide log"; };
+
+// ------------------------------------------------------------------ setup tab
+function chips(el, list, { render = x => x, cls = () => "w3", onChange } = {}) {
+  el.innerHTML = list.map((item, i) => `<span class="chip ${cls(item)}">${esc(render(item))}<button data-i="${i}" title="Remove">×</button></span>`).join("")
+    || '<span class="text-xs text-slate-400">None yet</span>';
+  el.querySelectorAll("button").forEach(b => b.onclick = () => { list.splice(+b.dataset.i, 1); chips(el, list, { render, cls, onChange }); onChange && onChange(); });
+}
+async function saveConfig(key, value, label, reload = true) {
+  try { await api(`/api/config/${key}`, jsonOpts("PUT", { value })); toast(`${label} saved`); if (reload) await loadConfig(); return true; }
+  catch (err) { fail(err); if (reload) await loadConfig(); return false; }
+}
+const FILTERS = [["skip_title_keywords", "Excluded title keywords", "Titles with these are skipped (seniority and noise)."],
+  ["off_stack_keywords", "Off-stack keywords", "Skipped unless the title also names your own stack. Ignored when they match your skills."],
+  ["ignored_google_boards", "Ignored Google Jobs boards", "Low-quality job boards to skip on Google Jobs."]];
+
+function renderSkills() {
+  chips($("#skillChips"), state.config.skills, { render: s => `${s.name} · ${WEIGHT[s.weight] || s.weight}`, cls: s => `w${s.weight}`,
+    onChange: () => saveConfig("skills", state.config.skills, "Skills", false) });
+}
+function renderQueries() {
+  chips($("#queryChips"), state.config.search.queries, { onChange: () => saveConfig("search", state.config.search, "Job titles") });
+}
+async function loadConfig() {
+  const c = await api("/api/config"); state.config = c;
+  const r = c.active_resume;
+  $("#resumeInfo").innerHTML = r ? `<div class="flex flex-wrap items-center gap-2 p-3 rounded-lg bg-emerald-50/60 border border-emerald-100">
+      <span class="tag bg-emerald-100 text-emerald-700">Active</span><span class="font-medium text-slate-900 truncate">${esc(r.filename)}</span>
+      <span class="text-xs text-slate-500">${r.experience_years != null ? `${r.experience_years} yrs experience · ` : ""}${r.skills.length} skills</span>
+      <a class="text-xs text-indigo-600 hover:underline ml-auto" href="/api/resumes/${r.id}/download">Download</a></div>`
+    : '<div class="p-3 rounded-lg bg-amber-50 text-amber-800 text-xs">No resume yet. Upload one so jobs are matched to <b>your</b> skills (starter skills are used until then).</div>';
+  renderSkills(); renderQueries(); loadResumeSwitcher().catch(() => {});
+  const s = c.search;
+  $("#cLoc").value = s.location; $("#cExp").value = s.max_experience_years; $("#cTotal").value = s.total_jobs;
+  $("#cDays").value = String([1, 3, 7].includes(s.freshness_days) ? s.freshness_days : 1);
+  $$(".csrc").forEach(x => x.checked = s.sources.includes(x.value));
+  $("#filterEditors").innerHTML = FILTERS.map(([key, label, hint]) => `<div><span class="lbl !mb-0">${label}</span>
+      <p class="text-[11px] text-slate-400 mb-1.5">${hint}</p><div id="fe-${key}"></div>
+      <input data-key="${key}" class="feInput field w-full mt-1.5 text-xs" placeholder="Add a keyword and press Enter"></div>`).join("");
+  const saveFilters = () => saveConfig("filters", c.filters, "Filters", false);
+  FILTERS.forEach(([key]) => { c.filters[key] = c.filters[key] || []; chips($(`#fe-${key}`), c.filters[key], { cls: () => "w1", onChange: saveFilters }); });
+  $$(".feInput").forEach(inp => inp.onkeydown = (e) => {
+    const v = inp.value.trim(); if (e.key !== "Enter" || !v) return;
+    c.filters[inp.dataset.key].push(v); inp.value = "";
+    chips($(`#fe-${inp.dataset.key}`), c.filters[inp.dataset.key], { cls: () => "w1", onChange: saveFilters }); saveFilters();
+  });
+  $("#useAi").disabled = !c.gemini_available;
+  $("#aiHint").innerHTML = c.gemini_available ? "Gemini key found. Only used at upload time, never per job."
+    : "Off. To enable, add <code>GEMINI_API_KEY</code> to your <code>.env</code> and restart. Offline parsing works without it.";
+  $("#dbInfo").innerHTML = `<div class="flex items-center gap-2"><span class="tag ${c.db.healthy ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"}">${esc(c.db.backend)} ${c.db.healthy ? "connected" : "error"}</span>
+    <span class="text-xs text-slate-500 break-all">${esc(c.db.healthy ? c.db.url : c.db.error)}</span></div>`;
+}
+async function loadResumeSwitcher() {
+  const list = await api("/api/resumes");
+  $("#resumeSwitch").classList.toggle("hidden", list.length < 2);
+  $("#resumeSelect").innerHTML = list.map(r => `<option value="${r.id}" ${r.is_active ? "selected" : ""}>${esc(r.filename)} · ${esc((r.uploaded_at || "").slice(0, 10))}</option>`).join("");
+}
+$("#resumeSelect").onchange = async () => {
+  try {
+    const auto = $("#autoConfigure").checked;
+    const res = await api(`/api/resumes/${$("#resumeSelect").value}/activate?auto_configure=${auto}`, { method: "POST" });
+    toast(`Switched to ${res.resume.filename}${res.configured.queries ? ": job titles & experience updated" : ""}`);
+    await loadConfig(); await applySearchDefaults(); loadMeta().catch(() => {});
+  } catch (err) { fail(err); }
+};
+$("#addSkill").onclick = () => {
+  const name = $("#newSkill").value.trim(); if (!name) return;
+  if (state.config.skills.some(s => s.name.toLowerCase() === name.toLowerCase())) return toast("Skill already added", false);
+  state.config.skills.push({ name, pattern: null, weight: +$("#newSkillWeight").value }); $("#newSkill").value = "";
+  renderSkills(); saveConfig("skills", state.config.skills, "Skills", false);
+};
+$("#newSkill").onkeydown = (e) => { if (e.key === "Enter") $("#addSkill").click(); };
+$("#addQuery").onclick = () => {
+  const q = $("#newQuery").value.trim(); if (!q) return;
+  state.config.search.queries.push(q); $("#newQuery").value = ""; renderQueries();
+  saveConfig("search", state.config.search, "Job titles");
+};
+$("#newQuery").onkeydown = (e) => { if (e.key === "Enter") $("#addQuery").click(); };
+$("#saveSearch").onclick = async () => {
+  const ok = await saveConfig("search", { ...state.config.search, location: $("#cLoc").value.trim(), max_experience_years: +$("#cExp").value,
+    freshness_days: +$("#cDays").value, total_jobs: +$("#cTotal").value, sources: $$(".csrc:checked").map(x => x.value) }, "Preferences");
+  if (ok) applySearchDefaults();
+};
+
+// resume upload
+const dz = $("#dropzone");
+dz.onclick = () => $("#resumeFile").click();
+dz.ondragover = (e) => { e.preventDefault(); dz.classList.add("border-indigo-400", "bg-indigo-50/60"); };
+dz.ondragleave = () => dz.classList.remove("border-indigo-400", "bg-indigo-50/60");
+dz.ondrop = (e) => { e.preventDefault(); dz.ondragleave(); if (e.dataTransfer.files[0]) uploadResume(e.dataTransfer.files[0]); };
+$("#resumeFile").onclick = (e) => e.stopPropagation();
+$("#resumeFile").onchange = (e) => { if (e.target.files[0]) uploadResume(e.target.files[0]); e.target.value = ""; };
+async function uploadResume(file) {
+  const form = new FormData(); form.append("file", file); form.append("use_ai", $("#useAi").checked);
+  form.append("auto_configure", $("#autoConfigure").checked);
+  const text = $("#dropText"), before = text.innerHTML; text.textContent = "Reading your resume…";
+  try {
+    const res = await api("/api/resumes/upload", { method: "POST", body: form });
+    const cfg = res.configured || {};
+    toast(`Resume added: ${res.resume.skills.length} skills found${res.queries_applied ? ", job titles set" : ""}${cfg.max_experience_years ? `, max experience ${cfg.max_experience_years} yrs` : ""}${res.ai_note ? ". " + res.ai_note : ""}`);
+    const box = $("#suggested");
+    if (!res.queries_applied && res.suggested_queries.length) {
+      box.classList.remove("hidden");
+      box.innerHTML = `<div class="font-medium text-indigo-900 mb-1">Job titles suggested by your resume</div>
+        ${res.suggested_queries.map(q => `<span class="chip w3">${esc(q)}</span>`).join("")}
+        <button id="useQueries" class="btn btn-primary !py-1 text-xs mt-1">Use these titles</button>`;
+      $("#useQueries").onclick = async () => { await saveConfig("search", { ...state.config.search, queries: res.suggested_queries }, "Job titles"); box.classList.add("hidden"); };
+    } else box.classList.add("hidden");
+    await loadConfig(); await applySearchDefaults(); loadMeta().catch(() => {});
+  } catch (err) { fail(err); }
+  finally { text.innerHTML = before; }
+}
+
+// ------------------------------------------------------------------ history
+async function loadRuns() {
+  const runs = await api("/api/runs");
+  const color = { COMPLETED: "bg-emerald-50 text-emerald-700", RUNNING: "bg-indigo-50 text-indigo-700",
+                  STOPPED: "bg-amber-50 text-amber-700", FAILED: "bg-rose-50 text-rose-700" };
+  $("#runRows").innerHTML = runs.map(r => {
+    const p = r.params || {};
+    return `<tr class="border-t border-slate-100 align-top">
+      <td class="px-4 py-3 whitespace-nowrap text-slate-900">${esc((r.started_at || "").slice(0, 16))}</td>
+      <td class="px-2 py-3">${r.sources.map(sourceBadge).join(" ")}</td>
+      <td class="px-2 py-3 text-xs text-slate-500 max-w-xs">${esc((p.queries || []).join(", "))}
+        <div class="text-slate-400">${esc(`${p.days ?? "?"}d · ≤${p.exp ?? "?"} yrs · ${p.location ?? ""}`)}</div></td>
+      <td class="px-2 py-3"><b class="text-slate-900">${r.total_saved}</b> <span class="text-slate-400">/ ${r.total_target}</span></td>
+      <td class="px-2 py-3 text-slate-500">${r.total_filtered}</td>
+      <td class="px-4 py-3"><span class="tag ${color[r.status] || "bg-slate-100"}" title="${esc(r.error_message || "")}">${esc(r.status)}</span></td></tr>`;
+  }).join("") || '<tr><td colspan="6" class="py-12 text-center text-slate-400">No searches yet.</td></tr>';
+}
+$("#refreshRuns").onclick = () => loadRuns().catch(fail);
+
+// ------------------------------------------------------------------ start
+async function applySearchDefaults() {
+  const s = (state.config || await api("/api/config")).search;
+  $("#sTotal").value = s.total_jobs; $("#sDays").value = String([1, 3, 7].includes(s.freshness_days) ? s.freshness_days : 1);
+  $("#sExp").value = s.max_experience_years; $("#sLoc").value = s.location;
+  $("#sQueries").placeholder = `Saved titles: ${s.queries.join(", ")}`;
+  $$(".src").forEach(c => c.checked = s.sources.includes(c.value));
+}
+(async function init() {
+  $("#pageSize").value = String(state.pageSize);
+  try {
+    await Promise.all([loadMeta(), loadJobs(), loadConfig()]);
+    await applySearchDefaults();
+    const st = await api("/api/scrape/status");
+    if (st.running || st.status) { setRunning(st.running); updateProgress(st); $("#progressBox").classList.remove("hidden"); }
+    updateSignIn(st);
+    connectEvents();
+  } catch (err) { fail(err); }
+})();
+</script>
+</body>
+</html>
