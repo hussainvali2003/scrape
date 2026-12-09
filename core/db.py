@@ -30,7 +30,7 @@ DEFAULT_SQLITE_PATH = BASE_DIR / "output" / "jobs.db"
 ENV_FILE = BASE_DIR / ".env"
 
 # ============================================================
-# SCHEMA (same 4 tables on both backends)
+# SCHEMA (same 5 tables on both backends)
 # ============================================================
 
 # Column definitions: (name, portable type). Types are mapped per backend in _column_sql().
@@ -62,6 +62,7 @@ TABLES = {
         ("total_filtered", "INTEGER DEFAULT 0"),
         ("status", "VARCHAR(16) NOT NULL DEFAULT 'RUNNING'"),
         ("error_message", "TEXT"),
+        ("run_type", "VARCHAR(16) NOT NULL DEFAULT 'jobs'"),     # 'jobs' or 'posts'
     ],
     "jobs": [
         ("id", "PK"),
@@ -87,8 +88,39 @@ TABLES = {
         ("apply_type", "VARCHAR(64)"),
         ("run_id", "INTEGER REFERENCES scrape_runs(id)"),
     ],
+    # LinkedIn hiring posts (recruiter posts with contact details), one row per post.
+    "hiring_posts": [
+        ("id", "PK"),
+        ("post_key", "VARCHAR(255) NOT NULL UNIQUE"),
+        ("post_url", "TEXT"),
+        ("search_query", "VARCHAR(255)"),
+        ("author_name", "VARCHAR(255)"),
+        ("author_headline", "VARCHAR(500)"),
+        ("author_url", "VARCHAR(1024)"),
+        ("detected_role", "VARCHAR(255)"),
+        ("primary_email", "VARCHAR(255)"),
+        ("all_emails", "TEXT"),
+        ("primary_phone", "VARCHAR(32)"),
+        ("all_phones", "TEXT"),
+        ("has_email", "BOOL NOT NULL DEFAULT 0"),
+        ("has_phone", "BOOL NOT NULL DEFAULT 0"),
+        ("contact_source", "VARCHAR(32)"),
+        ("experience_decision", "VARCHAR(32)"),
+        ("experience_evidence", "TEXT"),
+        ("resume_fit", "VARCHAR(32)"),
+        ("match_score", "INTEGER DEFAULT 0"),
+        ("matched_skills", "TEXT"),
+        ("post_text", "LONGTEXT"),
+        ("image_ocr_text", "LONGTEXT"),
+        ("posted_text", "VARCHAR(64)"),
+        ("scraped_date", "VARCHAR(10)"),
+        ("scraped_at", "VARCHAR(19) NOT NULL"),
+        ("status", "VARCHAR(16) NOT NULL DEFAULT 'NEW'"),
+        ("notes", "TEXT"),
+        ("run_id", "INTEGER REFERENCES scrape_runs(id)"),
+    ],
 }
-TABLE_ORDER = ["resumes", "app_config", "scrape_runs", "jobs"]   # scrape_runs before jobs (FK)
+TABLE_ORDER = ["resumes", "app_config", "scrape_runs", "jobs", "hiring_posts"]   # scrape_runs before FKs
 
 JOB_COLUMNS = [name for name, _ in TABLES["jobs"]]
 # Max lengths of the jobs VARCHAR columns (values are truncated before insert).
@@ -106,6 +138,23 @@ JOB_MIGRATIONS = [
     ("scraped_date", "VARCHAR(10)"), ("posted_text", "VARCHAR(64)"),
     ("apply_type", "VARCHAR(64)"), ("run_id", "INTEGER"),
 ]
+
+POST_COLUMNS = [name for name, _ in TABLES["hiring_posts"]]
+POST_LENGTHS = {name: int(kind.split("(")[1].split(")")[0])
+                for name, kind in TABLES["hiring_posts"] if kind.startswith("VARCHAR")}
+
+# Every table's later-added columns and indexes (added on start when missing).
+MIGRATIONS = {
+    "jobs": JOB_MIGRATIONS,
+    "scrape_runs": [("run_type", "VARCHAR(16) NOT NULL DEFAULT 'jobs'")],
+}
+INDEXES = {
+    "jobs": JOB_INDEXES,
+    "hiring_posts": [
+        ("idx_posts_date_status_score", "scraped_date, status, match_score"),
+        ("idx_posts_contacts", "has_email, has_phone"),
+    ],
+}
 
 
 def _column_sql(name, kind, backend):
@@ -395,22 +444,25 @@ def create_schema(engine):
         for table in TABLE_ORDER:
             columns = ", ".join(_column_sql(name, kind, engine.backend) for name, kind in TABLES[table])
             tx.execute(f"CREATE TABLE IF NOT EXISTS {table} ({columns}){suffix}")
-    existing = engine.columns("jobs")
+    for table, migrations in MIGRATIONS.items():
+        existing = engine.columns(table)
+        with engine.transaction() as tx:
+            for name, col_type in migrations:
+                if name not in existing:
+                    tx.execute(f"ALTER TABLE {table} ADD COLUMN {name} {col_type}")
     with engine.transaction() as tx:
-        for name, col_type in JOB_MIGRATIONS:
-            if name not in existing:
-                tx.execute(f"ALTER TABLE jobs ADD COLUMN {name} {col_type}")
         tx.execute("UPDATE jobs SET scraped_date = substr(scraped_at, 1, 10) WHERE scraped_date IS NULL")
         # Rows saved before FILTERED existed: untouched (NEW) but not relevant -> FILTERED.
         tx.execute(
             "UPDATE jobs SET apply_status = 'FILTERED' WHERE apply_status = 'NEW' AND NOT ("
             "COALESCE(experience_decision, '') IN ('SCRAPE_ELIGIBLE', 'REVIEW_UNKNOWN') "
             "AND COALESCE(resume_fit, '') IN ('STRONG_MATCH', 'GOOD_MATCH'))")
-    existing_indexes = engine.indexes("jobs")
-    with engine.transaction() as tx:
-        for name, columns in JOB_INDEXES:
-            if name not in existing_indexes:
-                tx.execute(f"CREATE INDEX {name} ON jobs ({columns})")
+    for table, indexes in INDEXES.items():
+        existing_indexes = engine.indexes(table)
+        with engine.transaction() as tx:
+            for name, columns in indexes:
+                if name not in existing_indexes:
+                    tx.execute(f"CREATE INDEX {name} ON {table} ({columns})")
 
 
 def get_engine(url=None):

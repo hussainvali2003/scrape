@@ -231,3 +231,126 @@ Redesign the UI to feel like a **modern, calm, easy-to-use job board** instead o
 5. **Verification**:
    - Add pytest tests for: fresh DB starts with empty skills/queries (no random starter skills), experience bullets without the word `"experience"` (`"4+ years in Java"`), wide-range rejection (`2-7 Yrs` for `exp=2`), headline-weighted Core skill ranking (`React.js` not Core on a Java Backend resume), noise-phrase exclusion, and multi-way query generation.
    - Run `python -m py_compile` and `python -m pytest -p no:cacheprovider`, and keep the repo free of `output/`, `uploads/`, `browser_profile/`, and `__pycache__/`.
+
+---
+
+## 11. LinkedIn Hiring Posts Scraper, Image OCR & Agent-Ready Contact Export (Phase 1)
+
+1. **Goal**:
+   - Scrape **LinkedIn Hiring Posts** (`linkedin.com/search/results/content/`) where recruiters/managers post openings with contact info (email / phone / WhatsApp) in the caption OR inside an attached hiring poster image.
+   - Extract and separate contact details cleanly so the exported Excel / JSON can be fed directly into an automated cold-email or WhatsApp outreach agent.
+   - Keep zero Windows Smart App Control blockers (do **NOT** add `onnxruntime`, `easyocr`, or `torch` to `requirements.txt`!).
+
+2. **Contact Extraction & Image OCR (`core/contacts.py`)**:
+   - **`extract_emails(text)`**: Valid email extraction, lowercase, deduplicated, order-preserved; ignore placeholders (`example.com`, `linkedin.com`, `@2x.png`). Return `(primary_email, all_emails_csv)`.
+   - **`extract_phones(text)`**: Match Indian mobile numbers (`+91...`, 10-digit `[6-9]\d{9}`) and international `+\d{1,3}...` formats; normalize Indian 10-digit numbers cleanly to `+91XXXXXXXXXX`; reject years (`2025-2026`), salary numbers, and 6-digit pin codes. Return `(primary_phone, all_phones_csv)`.
+   - **`is_hiring_post(text)`**: Filter out candidate `"#opentowork"` / `"looking for a job"` posts; accept posts with hiring signals (`we are hiring`, `hiring for`, `send your cv`, `share your resume`, `drop your cv`, `mail your resume`, `immediate joiners`, `openings for`, or email/phone + role keyword).
+   - **`detect_post_role(text, target_queries)`**: Extract a concise `detected_role` (from matching target titles or `"hiring for <Role>"` pattern).
+   - **Zero-dependency Safe Image OCR (`extract_image_text`)**:
+     - Only trigger OCR if a post looks like a hiring post, has an attached post image (skip avatars/icons with small dimensions), and does **not** already have both email & phone in the caption.
+     - Capture the image via Playwright screenshot/bytes to a temp PNG (`tempfile`).
+     - Try **Tesseract CLI** via Python `subprocess` (`shutil.which("tesseract")` or standard Windows `C:\Program Files\Tesseract-OCR\tesseract.exe`), and/or **optional Gemini Vision** (`GEMINI_API_KEY` if set).
+     - If neither Tesseract nor Gemini is installed, skip OCR gracefully without crashing and note `"OCR skipped (install Tesseract or set GEMINI_API_KEY)"`. Always clean up temp image files.
+
+3. **LinkedIn Posts Scraper (`scrapers/linkedin_posts.py`)**:
+   - **Inspect live LinkedIn Content Search DOM first** in Playwright before finalizing selectors!
+   - Search URL: `https://www.linkedin.com/search/results/content/?keywords={quote(query + " hiring")}&datePosted="past-24h"&sortBy="date_posted"` (use `"past-week"` when `days > 1`).
+   - Reuse `ensure_signed_in(page)` (`li_at` cookie check), `AccessRestricted` pause/resume, and `stop_event`.
+   - Expand `"…more"` on each post, extract: `post_key` / `post_url`, `author_name`, `author_headline`, `author_url`, `posted_text`, `post_text`, attached image OCR text (if needed), `source_type` (`Caption`, `Image OCR`, `Caption + Image OCR`).
+   - Score post against active `MatchRules` + `classify_experience`; deduplicate against `hiring_posts` in DB (seen cache) and respect `limit` + human-like delays (`1.5–3s`).
+
+4. **Database Schema & Agent-Ready Export (`core/db.py`, `core/storage.py`)**:
+   - Add **`hiring_posts`** table (works identically on SQLite & MySQL):
+     - `id`, `post_key` (UNIQUE), `post_url`, `search_query`, `author_name`, `author_headline`, `author_url`, `detected_role`, `primary_email`, `all_emails`, `primary_phone`, `all_phones`, `has_email` (bool), `has_phone` (bool), `contact_source`, `experience_decision`, `experience_evidence`, `resume_fit`, `match_score`, `matched_skills`, `post_text`, `image_ocr_text`, `posted_text`, `scraped_date`, `scraped_at`, `status` (`NEW`, `CONTACTED`, `SKIPPED`, `FILTERED`), `notes`, `run_id`.
+   - Add `run_type` (`jobs` or `posts`) to `scrape_runs` (safe `ALTER TABLE` migration on existing DBs).
+   - **Agent-Ready Excel Export (`Export Posts Excel` -> `Hiring_Posts` sheet) + JSON Export (`?format=json`)**:
+     - Clean, machine-readable columns built for cold-email / WhatsApp automation agents:
+       1. `Date` (`scraped_date`)
+       2. `Status` (`NEW` / `CONTACTED` / `SKIPPED`)
+       3. `Match %`
+       4. `Fit`
+       5. `Detected Role`
+       6. `Primary Email`
+       7. `All Emails`
+       8. `Primary Phone`
+       9. `All Phones`
+       10. `Author Name`
+       11. `Author Headline / Company`
+       12. `Author Profile URL`
+       13. `Required Experience`
+       14. `Matched Skills`
+       15. `Contact Source` (`Caption` / `Image OCR` / `Caption + Image OCR`)
+       16. `Posted`
+       17. `Post URL`
+       18. `Post Description` (full clean caption + `[Image Text]` if OCR ran, capped at 32,000 chars for Excel)
+     - Sorted by `scraped_date DESC`, `NEW` first, `(has_email OR has_phone)` first, `match_score DESC`.
+
+5. **UI Tab (`web/app.py`, `web/static/index.html`) & CLI (`main.py`)**:
+   - Add a clean **`Hiring Posts`** tab in the top navigation (`Jobs` | `Hiring Posts` | `Setup & Resume` | `History`).
+   - On **`Hiring Posts`**:
+     - Scrape bar: `Queries` (defaults to active resume titles + `"hiring"`), `Max posts` (default `30`), `Posted` (`Past 24h` / `Past week`), **`Find Hiring Posts`** / **`Stop`** button + live SSE progress & yellow browser verification banner (shares the same `ScrapeManager` lock so jobs & posts never run simultaneously).
+     - 4 KPI cards: `Today's Posts`, `With Email`, `With Phone`, `Contacted`.
+     - **Separate Posts Filter Bar**: `Date` (`All`, `Today`, `Yesterday`, `Pick date`), `Contact` (`All`, `Has Email`, `Has Phone`, `Has Email or Phone`), `Status` (`All`, `To Contact (NEW)`, `Contacted`, `Skipped`), `Search` (role, author, email, phone, skill), **`⬇ Export Excel`**, and **`{ } Export JSON`** (for automated agents).
+     - Clean posts list: `Match %`, `Role & Author` (Detected Role + Author Name/Headline + snippet), **`Contacts`** (clean Primary Email pill with Copy + `✉` `mailto:`, Primary Phone pill with Copy, and `OCR` badge if read from image), `Date`, and `Actions` (`Post ↗`, `✓ Contacted`, `✕ Skip`, `View` drawer showing full post + OCR text + all emails/phones).
+   - CLI support: `python main.py posts --total 30 --days 1` (and `python main.py export-posts`).
+
+6. **Verification**:
+   - Add pytest tests for `core/contacts.py` (email/phone normalization, pin-code/year rejection, hiring vs `#opentowork` post filter, role detection, Tesseract/Gemini OCR mocking), `hiring_posts` DB storage/migrations/filtering/Excel+JSON export, and `/api/posts*` FastAPI endpoints.
+   - Run `python -m py_compile` and `python -m pytest -p no:cacheprovider`, and keep the repo free of runtime folders (`output/`, `uploads/`, `browser_profile/`, `__pycache__/`).
+
+---
+
+## 12. Fix LinkedIn Login Bounce & Browser Security Popups
+
+1. **Root Causes Observed in Live Screenshots**:
+   - Launching Playwright's Chromium with default `--enable-automation` and `--no-sandbox` flags triggers Chrome's *"unsupported command-line flag: --no-sandbox"* warning AND LinkedIn's bot/automation detection on `/login`, causing LinkedIn to silently bounce email/password submissions right back to `linkedin.com/login/`.
+   - Playwright's bundled `chromium` executable (`chrome.exe`) is unsigned (`NotSigned`) on Windows, while system **Google Chrome** and **Microsoft Edge** are validly signed (avoiding Smart App Control blocks), and `greenlet/tests/*.pyd` in global Python site-packages can still trigger *"Part of this app has been blocked"* if not cleaned.
+   - `page.goto(LOGIN_URL)` with default 30s `domcontentloaded` times out on slow networks/cold starts.
+
+2. **Browser Fixes (`core/browser.py`)**:
+   - **Prefer signed Chrome/Edge** (`channel="chrome"`, fallback `"msedge"`, fallback bundled Chromium) in `launch_context()`, and set `context.set_default_navigation_timeout(60000)`.
+   - **Strip automation & `--no-sandbox` flags**: Pass `ignore_default_args=["--enable-automation", "--no-sandbox"]` and `"--disable-blink-features=AutomationControlled"` (falling back gracefully if a restricted environment requires `--no-sandbox`).
+   - **Clean Normal Chrome Sign-In (`open_sign_in_browser`)**: When opening **Setup & Resume → Open Browser to Sign In**, launch system Chrome/Edge directly via `subprocess` against `browser_profile/` **with zero Playwright automation flags** (falling back to Playwright `launch_context` only if neither Chrome nor Edge executable is found), so LinkedIn sign-in works 100% natively and saves `li_at` into `browser_profile/`. Wait cleanly until the browser closes (or timeout).
+
+3. **Navigation Timeout Resilience (`scrapers/linkedin.py`, `scrapers/linkedin_posts.py`)**:
+   - Use `wait_until="commit"` (with retry on `TimeoutError`) for `LOGIN_URL` and search navigation so slow scripts/trackers never crash a run at 30s.
+   - Do not pass `timeout=` kwargs that break `FakePage.goto` in `tests/test_linkedin_signin.py` (rely on `set_default_navigation_timeout(60000)` on the context instead).
+
+4. **Windows Security Cleanup (`start.bat`, `main.py`)**:
+   - Keep `start.bat` deleting `greenlet/tests/*.pyd` inside `venv`, AND on startup in `main.py` (best-effort, ignore permission errors) delete `greenlet/tests/*.pyd` in `sys.prefix` if present so running `python main.py ui` outside `venv` also stops triggering the unused test-extension popup.
+
+5. **Verification**:
+   - Keep all 417+ pytest tests passing (`tests/test_linkedin_signin.py`, `tests/test_posts.py`, `tests/test_posts_api.py`, etc.), add tests for `launch_context` fallback & `open_sign_in_browser` / `ensure_signed_in` timeout retry, run `python -m py_compile`, and test opening `Setup & Resume → Open Browser to Sign In` cleanly.
+
+---
+
+## 13. Premium UI Theme Redesign & Frontend Bug Fixes (`web/static/index.html`)
+
+### Strict Preservation Rule
+- **Do NOT modify backend logic or break any existing API contract**: Keep `core/`, `scrapers/`, `apply/`, `main.py`, and all existing `/api/*` endpoints, request bodies, and response shapes working untouched. (Focus changes inside `web/static/index.html`, keeping zero npm build chain — single-file HTML + Tailwind CDN + Google Fonts + crisp inline SVGs.)
+
+### Design & Theme Upgrade
+- **Visual System**: Replace the generic plain white-on-slate look with a refined, modern SaaS job-hunting workspace:
+  - Typography: Load `Plus Jakarta Sans` (UI) + `JetBrains Mono` (scores, dates, logs) from Google Fonts with clean fallbacks.
+  - **Light & Dark Theme Toggle** (saved in `localStorage`): warm crisp light theme (`#F8FAFC` / `#FFFFFF` layered surfaces, emerald/indigo-violet/slate hierarchy) + sleek slate-charcoal dark theme (`#0B1120` / `#111827`).
+  - **Crisp App Shell**: Clean left sidebar navigation on desktop + compact top bar on mobile (`Jobs`, `Hiring Posts`, `Setup & Resume`, `History`), live pending counts (`To Review`, `Posts`), theme toggle, DB status pill, and a persistent global live-scrape indicator so switching tabs never hides running progress or the yellow browser-action banner.
+  - **SVG Icons**: Replace raw text emojis (`📄`, `⚠️`, `⚙`, `⬇`, `⧉`) with clean, consistent inline SVG icons.
+
+### Better Organization & UI Bug Fixes
+1. **Jobs Tab**:
+   - Clickable KPI cards (clicking `Strong Match`, `To Review`, or `Applied` filters the list immediately).
+   - Segmented quick-status tabs (`All`, `To Review`, `Applied`, `Skipped`), `Date`, `Source`, `Fit`, `Search`, **`Clear filters`** button (shown when any filter is active), `Per page` (`20 / 50 / 100`), and `Export Excel` with toast feedback.
+   - Clean, high-contrast job rows with score pill, stacked Role + Company/Location, Source + Posted/Apply-Type, top skills, and quick `Apply ↗` / `Applied` / `Skip` / `JD` actions.
+2. **Hiring Posts Tab (Fix Missing Parity & Bugs)**:
+   - Add a **visible no-queries hint banner (`#pNoQueriesHint`)** with a `Go to Setup & Resume →` button when `queries` is empty (fixing the silent disabled `Find Hiring Posts` button).
+   - Add the **`20 / 50 / 100` per-page selector** (`#pPageSize`) synced cleanly with pagination, plus clickable KPI cards (`With Email`, `With Phone`, `Contacted`).
+   - Add segmented **Status** (`All`, `To Contact`, `Contacted`, `Skipped`) and **Contact** (`All`, `Has Email`, `Has Phone`, `Has Any`) filter pills + `Clear filters` button.
+3. **Slide-Over Detail Drawer (Jobs & Posts)**:
+   - Add **quick action buttons directly inside the drawer** (`Apply ↗` / `Open Post ↗`, `Mark Applied / Contacted`, `Skip`, and copyable Email/Phone pills) so users can review and act without closing the drawer first.
+4. **Setup & Resume + Advanced Settings**:
+   - Clean 2-column layout with explicit `+ Add` buttons (in addition to `Enter`) inside Advanced Settings keyword editors (`#filterEditors`), clear weight badges (`Core` / `Secondary` / `Tool`), and explicit `state.showAllSkills = false` initialization.
+5. **SSE & State Reliability**:
+   - Ensure `logLine(e)` routes logs to `#pLog` vs `#log` accurately even after page reload mid-scrape (`st.kind`), and avoid unnecessary `/api/scrape/status` polling storms when `statusSoon()` runs.
+
+### Verification
+- Run `node --check` on the inline `<script>`, run `python -m pytest -p no:cacheprovider` (confirming all 433+ tests pass), and inspect the rendered UI in headless Chromium across desktop & mobile viewports, Light & Dark modes, all 4 tabs, filters, and detail drawer with zero console/JS errors.

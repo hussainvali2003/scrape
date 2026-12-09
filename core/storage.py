@@ -7,6 +7,8 @@
   * scrape_runs one row per scrape with params and saved/filtered counts
   * SeenCache   one query at scrape start -> in-memory sets (no per-card DB lookups)
   * Excel       single "Jobs" sheet, to a file (CLI) or bytes (UI download)
+  * hiring_posts LinkedIn hiring posts with separated contacts (NEW / CONTACTED / SKIPPED / FILTERED),
+                SeenPosts cache, filtered queries, KPIs, agent-ready "Hiring_Posts" Excel + JSON export
 
 Functions take a core.db.Database (pure Python: sqlite3 / PyMySQL) as first argument, named
 `engine`, or `conn` where older callers (e.g. apply/assistant.py) pass it positionally.
@@ -25,7 +27,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from core import db
-from core.db import JOB_COLUMNS, JOB_LENGTHS
+from core.db import JOB_COLUMNS, JOB_LENGTHS, POST_COLUMNS, POST_LENGTHS
 from core.resume_parser import rounded_experience
 from core.matcher import (DEFAULT_IGNORED_GOOGLE_BOARDS, DEFAULT_OFF_STACK_KEYWORDS, DEFAULT_SKILLS,
                           DEFAULT_SKIP_TITLE_KEYWORDS, DEFAULT_STACK_TITLE_KEYWORDS, OFF_STACK_ADDED_V2, MatchRules,
@@ -581,11 +583,16 @@ def status_counts(conn):
 # SCRAPE RUNS
 # ============================================================
 
-def create_run(engine, sources, params, total_target):
+RUN_TYPES = ("jobs", "posts")
+
+
+def create_run(engine, sources, params, total_target, run_type="jobs"):
+    if run_type not in RUN_TYPES:
+        raise ValueError(f"Unknown run type: {run_type}")
     _, run_id = engine.execute(
         "INSERT INTO scrape_runs (started_at, sources_json, params_json, total_target, total_saved, "
-        "total_filtered, status) VALUES (?, ?, ?, ?, 0, 0, 'RUNNING')",
-        (_now(), json.dumps(sources), json.dumps(params), total_target))
+        "total_filtered, status, run_type) VALUES (?, ?, ?, ?, 0, 0, 'RUNNING', ?)",
+        (_now(), json.dumps(sources), json.dumps(params), total_target, run_type))
     return run_id
 
 
@@ -717,3 +724,295 @@ def safe_export(conn, xlsx_path=XLSX_PATH):
     except PermissionError:
         print(f"WARNING: could not write {xlsx_path} (is it open in Excel?). "
               "Close it and run: python main.py export")
+
+
+# ============================================================
+# HIRING POSTS (LinkedIn recruiter posts with contact details)
+# ============================================================
+
+POST_STATUSES = ("NEW", "CONTACTED", "SKIPPED", "FILTERED")
+CONTACT_FILTERS = ("has_email", "has_phone", "has_any")
+POST_FIELDS = [c for c in POST_COLUMNS if c not in ("id", "scraped_at", "scraped_date")]
+_POST_LIST_COLUMNS = (", ".join(c for c in POST_COLUMNS if c not in ("post_text", "image_ocr_text",
+                                                                    "experience_evidence"))
+                      + ", substr(post_text, 1, 280) AS snippet, "
+                        "CASE WHEN image_ocr_text IS NULL OR image_ocr_text = '' THEN 0 ELSE 1 END AS has_ocr")
+_POST_STATUS_ORDER = ("CASE status WHEN 'NEW' THEN 0 WHEN 'CONTACTED' THEN 1 WHEN 'SKIPPED' THEN 2 "
+                      "ELSE 3 END")
+_POST_ORDER_BY = (f"ORDER BY scraped_date DESC, {_POST_STATUS_ORDER}, "
+                  "CASE WHEN has_email = 1 OR has_phone = 1 THEN 0 ELSE 1 END, match_score DESC, id DESC")
+
+
+def post_fingerprint(text):
+    """Same caption reposted by several recruiters -> one fingerprint (first 400 normalized chars)."""
+    flat = re.sub(r"[^\w@+]+", " ", (text or "").lower()).strip()[:400]
+    return hashlib.sha1(flat.encode("utf-8")).hexdigest() if len(flat) >= 40 else None
+
+
+def make_post_key(post):
+    """post_key: explicit key, else 'activity:<id>' from the post URL, else sha1(author|text)."""
+    if post.get("post_key"):
+        return str(post["post_key"])
+    match = re.search(r"activity[:%3A]+(\d{15,22})", post.get("post_url") or "", re.IGNORECASE)
+    if match:
+        return f"activity:{match.group(1)}"
+    raw = f"{_norm(post.get('author_url') or post.get('author_name'))}|{_norm(post.get('post_text'))[:400]}"
+    return "hash:" + hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+class SeenPosts:
+    """post_keys + caption fingerprints already stored (one query at the start of a posts run)."""
+
+    def __init__(self, keys=(), fingerprints=()):
+        self.keys, self.fingerprints = set(keys), {f for f in fingerprints if f}
+
+    @classmethod
+    def load(cls, engine):
+        rows = engine.fetchall("SELECT post_key, substr(post_text, 1, 1200) AS head FROM hiring_posts")
+        return cls((r["post_key"] for r in rows), (post_fingerprint(r["head"]) for r in rows))
+
+    def seen(self, key=None, text=None):
+        return (key is not None and key in self.keys) or post_fingerprint(text) in self.fingerprints
+
+    def add(self, post):
+        self.keys.add(make_post_key(post))
+        fingerprint = post_fingerprint(post.get("post_text"))
+        if fingerprint:
+            self.fingerprints.add(fingerprint)
+
+    def __len__(self):
+        return len(self.keys)
+
+
+def save_post(engine, post):
+    """Insert a hiring post if new (never overwrites: a status set by the user survives). True if inserted."""
+    record = {field: post.get(field) for field in POST_FIELDS}
+    record["post_key"] = make_post_key(post)[:POST_LENGTHS["post_key"]]
+    record["status"] = record.get("status") or "NEW"
+    if record["status"] not in POST_STATUSES:
+        raise ValueError(f"Unknown post status: {record['status']}")
+    record["match_score"] = int(record.get("match_score") or 0)
+    record["has_email"] = 1 if (record.get("has_email") or record.get("primary_email")) else 0
+    record["has_phone"] = 1 if (record.get("has_phone") or record.get("primary_phone")) else 0
+    record["scraped_at"] = post.get("scraped_at") or _now()
+    record["scraped_date"] = post.get("scraped_date") or record["scraped_at"][:10]
+    for column, length in POST_LENGTHS.items():
+        if record.get(column):
+            record[column] = str(record[column])[:length]
+    columns = list(record)
+    statement = (f"{engine.insert_ignore} INTO hiring_posts ({', '.join(columns)}) "
+                 f"VALUES ({', '.join('?' for _ in columns)})")
+    rowcount, _ = engine.execute(statement, [record[c] for c in columns])
+    return rowcount == 1
+
+
+def _post_dict(row):
+    if row is None:
+        return None
+    row = dict(row)
+    row["has_email"], row["has_phone"] = bool(row.get("has_email")), bool(row.get("has_phone"))
+    return row
+
+
+def get_post(engine, post_id):
+    return _post_dict(engine.fetchone("SELECT * FROM hiring_posts WHERE id = ?", (post_id,)))
+
+
+def update_post(engine, post_id, status=None, notes=None):
+    """UI edit: status (NEW / CONTACTED / SKIPPED / FILTERED) and/or notes."""
+    values = {}
+    if status is not None:
+        if status not in POST_STATUSES:
+            raise ValueError(f"Unknown post status: {status}")
+        values["status"] = status
+    if notes is not None:
+        values["notes"] = notes
+    _update(engine, "hiring_posts", post_id, values)
+    return get_post(engine, post_id)
+
+
+def post_conditions(filters=None):
+    """WHERE clause for the posts list / export: date, contact, status, q, view -> (sql, params).
+
+    Without a status, FILTERED posts (not hiring / off-stack / too senior) are hidden unless view='all'."""
+    filters = filters or {}
+    clauses, params = [], []
+
+    def add(clause, values=()):
+        clauses.append(clause)
+        params.extend(values)
+
+    status = (filters.get("status") or "").strip().upper()
+    if status:
+        if status not in POST_STATUSES:
+            raise ValueError(f"Unknown post status: {status}")
+        add("status = ?", [status])
+    elif filters.get("view", "actionable") != "all":
+        add("status != 'FILTERED'")
+    day = resolve_date(filters.get("date"))
+    if day:
+        add("scraped_date = ?", [day])
+    contact = (filters.get("contact") or "").strip().lower()
+    if contact:
+        if contact not in CONTACT_FILTERS:
+            raise ValueError(f"Unknown contact filter: {contact}")
+        add({"has_email": "has_email = 1", "has_phone": "has_phone = 1",
+             "has_any": "(has_email = 1 OR has_phone = 1)"}[contact])
+    query = (filters.get("q") or "").strip().lower()
+    if query:
+        like = f"%{query}%"
+        columns = ("detected_role", "author_name", "author_headline", "all_emails", "all_phones", "matched_skills")
+        add("(" + " OR ".join(f"LOWER(COALESCE({c}, '')) LIKE ?" for c in columns) + ")", [like] * len(columns))
+    return (" WHERE " + " AND ".join(clauses) if clauses else ""), params
+
+
+def query_posts(engine, filters=None, page=1, page_size=PAGE_SIZE):
+    """One page of posts (snippet instead of the full text) + total, in export order."""
+    page, page_size = max(1, int(page)), max(1, min(200, int(page_size)))
+    where, params = post_conditions(filters)
+    with engine.transaction() as tx:
+        total = tx.scalar(f"SELECT COUNT(*) FROM hiring_posts{where}", params)
+        pages = max(1, -(-total // page_size))
+        page = min(page, pages)
+        rows = tx.fetchall(f"SELECT {_POST_LIST_COLUMNS} FROM hiring_posts{where} {_POST_ORDER_BY} "
+                           "LIMIT ? OFFSET ?", params + [page_size, (page - 1) * page_size])
+    items = [_post_dict(r) for r in rows]
+    for item in items:
+        item["has_ocr"] = bool(item.get("has_ocr"))
+    return {"items": items, "total": total, "page": page, "page_size": page_size, "pages": pages}
+
+
+def post_kpis(engine, today=None):
+    """Numbers for the Hiring Posts cards (FILTERED posts not counted)."""
+    today = (today or date.today()).isoformat()
+    shown = "status != 'FILTERED'"
+    queries = {
+        "today_posts": (f"{shown} AND scraped_date = ?", [today]),
+        "with_email": (f"{shown} AND has_email = 1", []),
+        "with_phone": (f"{shown} AND has_phone = 1", []),
+        "contacted": ("status = 'CONTACTED'", []),
+        "total": (shown, []),
+    }
+    with engine.transaction() as tx:
+        return {name: tx.scalar(f"SELECT COUNT(*) FROM hiring_posts WHERE {where}", params)
+                for name, (where, params) in queries.items()}
+
+
+def list_post_dates(engine, limit=30):
+    return [r["scraped_date"] for r in engine.fetchall(
+        "SELECT DISTINCT scraped_date FROM hiring_posts WHERE scraped_date IS NOT NULL "
+        "ORDER BY scraped_date DESC LIMIT ?", (int(limit),))]
+
+
+# ---------------------------------------------------------- agent-ready export (Excel + JSON)
+
+POSTS_SHEET_NAME = "Hiring_Posts"
+EXCEL_CELL_LIMIT = 32000
+# (Excel header, JSON key, width)
+POST_EXPORT_COLUMNS = [
+    ("Date", "date", 11), ("Status", "status", 11), ("Match %", "match_percent", 9), ("Fit", "fit", 14),
+    ("Detected Role", "detected_role", 30), ("Primary Email", "primary_email", 30),
+    ("All Emails", "all_emails", 36), ("Primary Phone", "primary_phone", 16), ("All Phones", "all_phones", 30),
+    ("Author Name", "author_name", 24), ("Author Headline / Company", "author_headline", 40),
+    ("Author Profile URL", "author_profile_url", 40), ("Required Experience", "required_experience", 30),
+    ("Matched Skills", "matched_skills", 36), ("Contact Source", "contact_source", 18),
+    ("Posted", "posted", 10), ("Post URL", "post_url", 40), ("Post Description", "post_description", 80),
+]
+
+
+def required_experience(post):
+    """'Eligible: 2-4 years' / 'Check post' / 'Too senior: 5+ years' from the stored decision + evidence."""
+    decision, evidence = post.get("experience_decision"), (post.get("experience_evidence") or "").strip()
+    if decision == "REVIEW_UNKNOWN" or not decision:
+        return "Not stated"
+    label = _EXPERIENCE_LABELS.get(decision, decision)
+    return f"{label}: {evidence[:120]}" if evidence else label
+
+
+def post_description(post, limit=EXCEL_CELL_LIMIT):
+    """Caption + '[Image Text]' block when OCR ran, capped for Excel's cell limit."""
+    text = (post.get("post_text") or "").strip()
+    ocr = (post.get("image_ocr_text") or "").strip()
+    if ocr:
+        text = f"{text}\n\n[Image Text]\n{ocr}".strip()
+    return text[:limit]
+
+
+def _csv_list(value):
+    return [item.strip() for item in (value or "").split(",") if item.strip()]
+
+
+def post_export_record(post, as_lists=False):
+    """One post in export column order. as_lists=True (JSON): emails/phones/skills become lists."""
+    values = [
+        post.get("scraped_date") or "", post.get("status") or "", int(post.get("match_score") or 0),
+        post.get("resume_fit") or "", post.get("detected_role") or "", post.get("primary_email") or "",
+        post.get("all_emails") or "", post.get("primary_phone") or "", post.get("all_phones") or "",
+        post.get("author_name") or "", post.get("author_headline") or "", post.get("author_url") or "",
+        required_experience(post), post.get("matched_skills") or "", post.get("contact_source") or "",
+        post.get("posted_text") or "", post.get("post_url") or "", post_description(post),
+    ]
+    record = dict(zip([key for _, key, _ in POST_EXPORT_COLUMNS], values))
+    if as_lists:
+        for key in ("all_emails", "all_phones", "matched_skills"):
+            record[key] = _csv_list(record[key])
+        record["id"] = post.get("id")
+    return record
+
+
+def posts_export_rows(engine, filters=None):
+    """Full post rows (text included) for export, NEW and with-contact posts first."""
+    where, params = post_conditions(filters)
+    return engine.fetchall(f"SELECT * FROM hiring_posts{where} {_POST_ORDER_BY}", params)
+
+
+def build_posts_workbook(posts):
+    wb = Workbook()
+    ws = wb.active
+    ws.title = POSTS_SHEET_NAME
+    ws.append([header for header, _, _ in POST_EXPORT_COLUMNS])
+    for post in posts:
+        ws.append(list(post_export_record(post).values()))
+    header_font = Font(bold=True, color="FFFFFF")
+    keys = [key for _, key, _ in POST_EXPORT_COLUMNS]
+    for col, (_, _, width) in enumerate(POST_EXPORT_COLUMNS, 1):
+        cell = ws.cell(row=1, column=col)
+        cell.font, cell.fill = header_font, _FILLS["HEADER"]
+        ws.column_dimensions[get_column_letter(col)].width = width
+    link_cols = [keys.index(k) + 1 for k in ("author_profile_url", "post_url")]
+    for r, post in enumerate(posts, 2):
+        fit_fill = _FILLS.get(post.get("resume_fit"))
+        if fit_fill:
+            ws.cell(row=r, column=3).fill = fit_fill
+            ws.cell(row=r, column=4).fill = fit_fill
+        for col in link_cols:
+            cell = ws.cell(row=r, column=col)
+            if cell.value:
+                cell.hyperlink = cell.value
+                cell.font = Font(color="0563C1", underline="single")
+        ws.cell(row=r, column=len(POST_EXPORT_COLUMNS)).alignment = Alignment(wrap_text=False, vertical="top")
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = f"A1:{get_column_letter(len(POST_EXPORT_COLUMNS))}{max(len(posts) + 1, 1)}"
+    return wb
+
+
+def export_posts_excel(engine, xlsx_path=None, filters=None):
+    """Write the Hiring_Posts sheet to a file. Returns the number of post rows."""
+    posts = posts_export_rows(engine, filters)
+    xlsx_path = Path(xlsx_path or OUTPUT_DIR / "hiring_posts.xlsx")
+    xlsx_path.parent.mkdir(parents=True, exist_ok=True)
+    build_posts_workbook(posts).save(xlsx_path)
+    return len(posts)
+
+
+def export_posts_excel_bytes(engine, filters=None):
+    """The Hiring_Posts sheet as bytes (UI download). Returns (bytes, row_count)."""
+    posts = posts_export_rows(engine, filters)
+    buffer = io.BytesIO()
+    build_posts_workbook(posts).save(buffer)
+    return buffer.getvalue(), len(posts)
+
+
+def export_posts_json(engine, filters=None):
+    """Agent-ready list of posts: snake_case keys, emails / phones / skills as lists."""
+    return [post_export_record(post, as_lists=True) for post in posts_export_rows(engine, filters)]

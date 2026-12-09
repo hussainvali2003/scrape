@@ -100,7 +100,12 @@ Options: `--port 8080` uses another port, and `--reload` restarts automatically 
 5. **Work through the list.** Click **Apply ↗** to open a job, **✓** to mark it applied, **✕** to skip it,
    or **JD** to read the job description with your skills highlighted. **Export Excel** downloads the current list.
 
-Your data stays on your computer: jobs in `output/jobs.db`, resumes in `uploads/resumes/`.
+6. **Hiring posts (optional).** On **Hiring Posts**, click **Find Hiring Posts** to collect LinkedIn posts where
+   recruiters share openings for your job titles with an email or phone number. Filter by **Contact**
+   (Has Email / Has Phone), copy or email a contact with one click, mark posts **✓ Contacted**, and use
+   **Export Excel** / **Export JSON** to feed an outreach tool.
+
+Your data stays on your computer: jobs and hiring posts in `output/jobs.db`, resumes in `uploads/resumes/`.
 None of it is committed to git.
 
 ---
@@ -113,6 +118,8 @@ Everything also works without the UI, using the same database:
 python main.py scrape --sources naukri --total 20 --days 3   # one search
 python main.py status                                         # counts per source / fit / status
 python main.py export                                         # writes output/jobs.xlsx
+python main.py posts --total 30 --days 1                      # LinkedIn hiring posts (needs LinkedIn sign-in)
+python main.py export-posts                                   # writes output/hiring_posts.xlsx (--json for agents)
 ```
 
 ---
@@ -146,6 +153,19 @@ GEMINI_API_KEY=your_key_here
 Restart, then tick **Also use Gemini when I upload a resume** under **Setup & Resume → Advanced Settings**.
 The AI is called only once per upload, never per job, and the app works fully without it.
 
+## 9. Optional: read contacts from hiring-poster images (OCR)
+
+Many recruiters put the email or phone number inside an image. The **Hiring Posts** tab can read those images,
+only for hiring posts whose caption is missing an email or phone. Nothing extra is installed through pip; use either:
+
+- **Tesseract** (free, offline): Windows installer from https://github.com/UB-Mannheim/tesseract/wiki
+  (installs to `C:\Program Files\Tesseract-OCR`, found automatically), Mac `brew install tesseract`,
+  Linux `sudo apt install tesseract-ocr`. A custom location can be set with `TESSERACT_CMD=` in `.env`.
+- **Gemini Vision**: the same `GEMINI_API_KEY` as above. The poster image is then sent to Google for reading.
+
+Without either, posts are still collected from their captions; the post's notes say
+"OCR skipped (install Tesseract or set GEMINI_API_KEY)".
+
 ---
 
 ## Troubleshooting
@@ -157,6 +177,7 @@ The AI is called only once per upload, never per job, and the app works fully wi
 | Port 8000 already in use | `python main.py ui --open --port 8080` |
 | "A scrape is already running" | Only one search runs at a time (the browser profile can be used by one window). Click **Stop** or wait. |
 | Excel export "is it open in Excel?" | Close `output/jobs.xlsx` in Excel and export again. |
+| Hiring Posts finds nothing / asks to sign in | LinkedIn post search needs a signed-in session: **Setup & Resume → Open Browser to Sign In**. |
 | Start completely fresh | Stop the app and delete the `output/` folder (jobs + settings) and `uploads/` (resumes). |
 
 Run the tests with `python -m pytest`.

@@ -13,6 +13,8 @@ Run with `python main.py ui` (uvicorn on 127.0.0.1:8000).
   GET  /api/resumes/{id}/download
   POST /api/scrape, POST /api/scrape/stop, GET /api/scrape/status, GET /api/scrape/events (SSE)
   POST /api/browser/login         open the browser profile on LinkedIn + Naukri sign-in pages
+  GET  /api/posts, GET/PATCH /api/posts/{id}, GET /api/posts/meta, GET /api/posts/export?format=xlsx|json,
+  POST /api/posts/scrape          LinkedIn hiring posts (same one-browser lock as job scrapes)
   GET  /api/runs                  scrape history
 """
 
@@ -29,7 +31,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFi
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-from core import browser, db, resume_parser, storage
+from core import browser, contacts, db, resume_parser, storage
 from scrapers import runner
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -49,8 +51,9 @@ class ScrapeManager:
     a time (a scrape OR the sign-in browser): the persistent profile allows one browser.
     """
 
-    def __init__(self, run_func=None, keep_events=500, login_func=None):
+    def __init__(self, run_func=None, keep_events=500, login_func=None, posts_func=None):
         self.run_func = run_func or runner.run_scrape
+        self.posts_func = posts_func or runner.run_posts_scrape
         self.login_func = login_func or browser.open_sign_in_browser
         self.browser_open = False
         self.keep_events = keep_events
@@ -64,7 +67,7 @@ class ScrapeManager:
     @staticmethod
     def _idle_state():
         return {"running": False, "run_id": None, "source": None, "saved": 0, "filtered": 0,
-                "target": 0, "action_required": None, "status": None, "params": None}
+                "target": 0, "action_required": None, "status": None, "params": None, "kind": None}
 
     def push(self, event, message, **data):
         """Status callback given to the scrapers (thread-safe)."""
@@ -93,15 +96,19 @@ class ScrapeManager:
             return {**self.state, "last_seq": self.seq, "browser_open": self.browser_open,
                     "stop_requested": self.stop_event.is_set() and self.state["running"]}
 
-    def start(self, engine, params):
+    def start(self, engine, params, kind="jobs"):
+        """Start a job scrape (kind='jobs') or a hiring-posts run (kind='posts'); one at a time."""
         with self.lock:
             if self.state["running"]:
-                raise RuntimeError("A scrape is already running")
+                what = "hiring posts search" if self.state.get("kind") == "posts" else "job search"
+                raise RuntimeError(f"A {what} is already running: wait for it or click Stop")
             if self.browser_open:
                 raise RuntimeError("Close the sign-in browser window first, then start the search")
             self.stop_event = threading.Event()
-            self.state = {**self._idle_state(), "running": True, "target": params["total"], "params": params}
-        self.thread = threading.Thread(target=self._worker, args=(engine, params), daemon=True)
+            self.state = {**self._idle_state(), "running": True, "target": params["total"], "params": params,
+                          "kind": kind}
+        func = self.posts_func if kind == "posts" else self.run_func
+        self.thread = threading.Thread(target=self._worker, args=(engine, params, func), daemon=True)
         self.thread.start()
 
     def stop(self):
@@ -128,10 +135,10 @@ class ScrapeManager:
         finally:
             loop.close()
 
-    def _worker(self, engine, params):
+    def _worker(self, engine, params, func=None):
+        func = func or self.run_func
         try:
-            self._run_in_new_loop(lambda: self.run_func(engine, params, on_status=self.push,
-                                                        stop_event=self.stop_event))
+            self._run_in_new_loop(lambda: func(engine, params, on_status=self.push, stop_event=self.stop_event))
         except Exception as exc:  # noqa: BLE001 - surfaced to the UI
             self.push("run_finished", f"Run failed: {exc}", status="FAILED")
         finally:
@@ -222,6 +229,21 @@ def _validate_config(key, value):
 class JobUpdate(BaseModel):
     apply_status: str | None = None
     notes: str | None = None
+
+
+class PostUpdate(BaseModel):
+    status: str | None = None
+    notes: str | None = None
+
+
+class PostsScrapeRequest(BaseModel):
+    total: int | None = None
+    days: int | None = None
+    queries: list[str] | None = None
+
+
+def _post_filters(date_: str, contact: str, status: str, q: str, view: str):
+    return {"date": date_, "contact": contact, "status": status, "q": q, "view": view}
 
 
 class ConfigValue(BaseModel):
@@ -449,6 +471,72 @@ def create_app(db_url=None, manager=None, upload_dir=None):
 
         return StreamingResponse(stream(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    # ---------------------------------------------------------------- hiring posts
+    @app.get("/api/posts")
+    def list_posts(date: str = Query("all"), contact: str = "", status: str = "", q: str = "",
+                   view: str = "actionable", page: int = 1, page_size: int = storage.PAGE_SIZE):
+        try:
+            return storage.query_posts(engine(), _post_filters(date, contact, status, q, view), page, page_size)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.get("/api/posts/meta")
+    def posts_meta():
+        eng = engine()
+        search = storage.get_config(eng, "search", {}) or {}
+        return {"kpis": storage.post_kpis(eng), "dates": storage.list_post_dates(eng),
+                "today": date.today().isoformat(), "queries": search.get("queries", []),
+                "default_total": runner.POSTS_DEFAULT_TOTAL, "ocr": contacts.ocr_available()}
+
+    @app.get("/api/posts/export")
+    def export_posts(format: str = "xlsx", date: str = Query("all"), contact: str = "", status: str = "",
+                     q: str = "", view: str = "actionable"):
+        filters = _post_filters(date, contact, status, q, view)
+        stamp = f"{datetime.now():%Y%m%d_%H%M}"
+        try:
+            if format == "json":
+                records = storage.export_posts_json(engine(), filters)
+                return Response(json.dumps(records, ensure_ascii=False, indent=2), media_type="application/json",
+                                headers={"Content-Disposition": f'attachment; filename="hiring_posts_{stamp}.json"',
+                                         "X-Row-Count": str(len(records))})
+            if format != "xlsx":
+                raise ValueError("format must be xlsx or json")
+            data, rows = storage.export_posts_excel_bytes(engine(), filters)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="hiring_posts_{stamp}.xlsx"',
+                                 "X-Row-Count": str(rows)})
+
+    @app.post("/api/posts/scrape")
+    def start_posts_scrape(request: PostsScrapeRequest):
+        eng = engine()
+        try:
+            params = runner.resolve_posts_params(eng, request.model_dump())
+            app.state.manager.start(eng, params, kind="posts")
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc))
+        return {"started": True, "params": params}
+
+    @app.get("/api/posts/{post_id}")
+    def post_detail(post_id: int):
+        post = storage.get_post(engine(), post_id)
+        if not post:
+            raise HTTPException(404, "Post not found")
+        return post
+
+    @app.patch("/api/posts/{post_id}")
+    def edit_post(post_id: int, update: PostUpdate):
+        try:
+            post = storage.update_post(engine(), post_id, update.status, update.notes)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        if not post:
+            raise HTTPException(404, "Post not found")
+        return post
 
     @app.get("/api/runs")
     def runs(limit: int = 50):

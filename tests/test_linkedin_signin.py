@@ -2,6 +2,7 @@
 import asyncio
 
 import pytest
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from core.browser import AccessRestricted, StopRequested
 from scrapers import linkedin
@@ -32,10 +33,18 @@ class FakePage:
         self.url = url
         self.context = FakeContext(cookies)
         self.visited = []
+        self.waits, self.load_waits, self.timeouts = [], [], 0
 
     async def goto(self, url, wait_until=None):
+        self.waits.append(wait_until)
+        if self.timeouts:                        # simulate a slow site: this attempt times out
+            self.timeouts -= 1
+            raise PlaywrightTimeoutError("Timeout 60000ms exceeded")
         self.visited.append(url)
         self.url = url
+
+    async def wait_for_load_state(self, state="load", timeout=None):
+        self.load_waits.append(state)
 
     def locator(self, selector):
         return FakeBody()
@@ -161,3 +170,55 @@ def test_scrape_returns_when_stopped_during_sign_in():
 
     ctx.wait_for_user = stopped_wait
     assert run(linkedin.scrape(page, ctx, ["Java Developer"], 5)) == 0
+
+
+# ------------------------------------------------------------------ slow navigation
+
+def test_ensure_signed_in_uses_commit_and_retries_a_timeout():
+    page = FakePage(SIGNED_OUT_SEARCH, OTHER)
+    page.timeouts = 1                                         # first attempt times out
+    ctx = FakeCtx(page)
+    run(linkedin.ensure_signed_in(page, ctx))
+    assert page.waits == ["commit", "commit"]
+    assert page.visited == [linkedin.LOGIN_URL] and len(ctx.prompts) == 1
+    assert page.load_waits == ["domcontentloaded"]
+
+
+def test_ensure_signed_in_gives_up_after_two_timeouts():
+    page = FakePage(SIGNED_OUT_SEARCH, OTHER)
+    page.timeouts = 2
+    ctx = FakeCtx(page)
+    with pytest.raises(PlaywrightTimeoutError):
+        run(linkedin.ensure_signed_in(page, ctx))
+    assert ctx.prompts == []
+
+
+def test_open_search_survives_a_slow_first_load():
+    page = FakePage("about:blank", OTHER + [LI_AT])
+    page.timeouts = 1
+    run(linkedin.open_search(page, SIGNED_OUT_SEARCH, FakeCtx(page)))
+    assert page.url == SIGNED_OUT_SEARCH and page.waits == ["commit", "commit"]
+
+
+def test_posts_open_results_uses_commit_navigation():
+    from scrapers import linkedin_posts
+
+    class PostsPage(FakePage):
+        def locator(self, selector):
+            class Loc:
+                first = None
+
+                async def count(self):
+                    return 0
+
+                async def wait_for(self, **kw):
+                    raise PlaywrightTimeoutError("no cards")
+            loc = Loc()
+            loc.first = loc
+            return loc
+
+    page = PostsPage("about:blank", OTHER + [LI_AT])
+    page.timeouts = 1
+    url = linkedin_posts.search_url("Java Developer", 1)
+    assert run(linkedin_posts.open_results(page, url, FakeCtx(page))) is False
+    assert page.visited == [url] and page.waits == ["commit", "commit"]

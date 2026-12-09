@@ -4,6 +4,8 @@
   python main.py scrape  [--total 50] [--days 1] [--exp 2] [--location India]
                          [--sources linkedin naukri google] [--queries ...] [--dry-run]
   python main.py export
+  python main.py posts   [--total 30] [--days 1] [--queries ...] [--dry-run]   (LinkedIn hiring posts)
+  python main.py export-posts [--json]
   python main.py status
   python main.py apply   --source naukri --limit 10 [--all-sources] [--auto-submit] [--dry-run]   (Step 2)
 
@@ -13,14 +15,17 @@ Database: MySQL when DB_URL / MYSQL_* are set (env or .env), else SQLite output/
 
 import argparse
 import asyncio
+import importlib.util
 import sys
 from datetime import date
+from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8")
 sys.stderr.reconfigure(encoding="utf-8")
 
 from core import db, storage  # noqa: E402
-from scrapers.runner import SOURCES, next_quota, resolve_params, run_scrape  # noqa: E402,F401
+from scrapers.runner import (SOURCES, next_quota, resolve_params, resolve_posts_params,  # noqa: E402,F401
+                             run_posts_scrape, run_scrape)
 
 APPLY_SOURCES = ["linkedin", "naukri", "google"]
 
@@ -52,6 +57,44 @@ def cmd_scrape(args):
 
 def cmd_export(args):
     storage.safe_export(storage.connect())
+
+
+def cmd_posts(args):
+    engine = storage.connect()
+    params = resolve_posts_params(engine, {"total": args.total, "days": args.days, "queries": args.queries})
+    print(f"Hiring posts: total={params['total']} days={params['days']} exp<={params['exp']}"
+          f"{' DRY RUN (nothing written)' if args.dry_run else ''}")
+    print(f"Queries: {[q if 'hiring' in q.lower() else q + ' hiring' for q in params['queries']]}")
+    try:
+        summary = asyncio.run(run_posts_scrape(engine, params, dry_run=args.dry_run))
+        print(f"\nRun {summary['status']}: {summary['saved']}/{params['total']} new hiring posts, "
+              f"{summary['filtered']} filtered")
+    except KeyboardInterrupt:
+        print("\nInterrupted. Posts saved so far are kept in the database.")
+    if not args.dry_run:
+        export_posts(engine)
+
+
+def export_posts(engine, as_json=False):
+    """Write output/hiring_posts.xlsx (or .json for outreach agents); warn if Excel has it open."""
+    import json
+
+    path = storage.OUTPUT_DIR / ("hiring_posts.json" if as_json else "hiring_posts.xlsx")
+    try:
+        if as_json:
+            records = storage.export_posts_json(engine)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
+            count = len(records)
+        else:
+            count = storage.export_posts_excel(engine, path)
+        print(f"Saved: {path} ({count} hiring posts)")
+    except PermissionError:
+        print(f"WARNING: could not write {path} (is it open in Excel?). Close it and run: python main.py export-posts")
+
+
+def cmd_export_posts(args):
+    export_posts(storage.connect(), args.json)
 
 
 def print_status(engine):
@@ -167,6 +210,17 @@ def build_parser():
     export = sub.add_parser("export", help="Regenerate output/jobs.xlsx from the database")
     export.set_defaults(func=cmd_export)
 
+    posts = sub.add_parser("posts", help="Collect LinkedIn hiring posts (with emails / phones) into the database")
+    posts.add_argument("--total", type=int, help="New hiring posts to collect (default 30)")
+    posts.add_argument("--days", type=int, help="Posted within N days: 1 = past 24h, up to 7 = past week (default 1)")
+    posts.add_argument("--queries", nargs="+", help='Search queries (default: your job titles; " hiring" is added)')
+    posts.add_argument("--dry-run", action="store_true", help="Scrape and print; write nothing")
+    posts.set_defaults(func=cmd_posts)
+
+    export_posts_cmd = sub.add_parser("export-posts", help="Write output/hiring_posts.xlsx (or --json)")
+    export_posts_cmd.add_argument("--json", action="store_true", help="Agent-ready JSON instead of Excel")
+    export_posts_cmd.set_defaults(func=cmd_export_posts)
+
     status = sub.add_parser("status", help="Print today's and total counts")
     status.set_defaults(func=cmd_status)
 
@@ -182,7 +236,44 @@ def build_parser():
     return parser
 
 
+def greenlet_test_dirs(prefixes=None):
+    """greenlet/tests folders of the running Python (venv or global install)."""
+    dirs = []
+    for prefix in prefixes if prefixes is not None else {sys.prefix, sys.base_prefix}:
+        dirs.append(Path(prefix) / "Lib" / "site-packages" / "greenlet" / "tests")
+    if prefixes is None:
+        try:
+            spec = importlib.util.find_spec("greenlet")
+        except (ImportError, ValueError):
+            spec = None
+        if spec and spec.origin:
+            dirs.append(Path(spec.origin).parent / "tests")
+    return list(dict.fromkeys(dirs))
+
+
+def remove_greenlet_test_binaries(prefixes=None):
+    """Best effort: delete greenlet's unused compiled test extensions (*.pyd).
+
+    JobHunt never loads them, but Windows Smart App Control flags them ("Part of this app has
+    been blocked"). Permission errors etc. are ignored. Returns the files removed.
+    """
+    removed = []
+    for folder in greenlet_test_dirs(prefixes):
+        try:
+            files = list(folder.glob("*.pyd")) if folder.is_dir() else []
+        except OSError:
+            continue
+        for binary in files:
+            try:
+                binary.unlink()
+                removed.append(binary)
+            except OSError:
+                pass
+    return removed
+
+
 def main(argv=None):
+    remove_greenlet_test_binaries()
     args = build_parser().parse_args(argv)
     args.func(args)
 

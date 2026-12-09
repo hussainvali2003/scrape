@@ -9,6 +9,10 @@ AccessRestricted, the caller pauses, and the user solves it in the visible windo
 """
 
 import asyncio
+import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
@@ -40,16 +44,69 @@ class AccessRestricted(Exception):
     """Raised when a site shows a login wall, checkpoint or CAPTCHA."""
 
 
+# Playwright adds --enable-automation (shows the "controlled by automated software" bar and trips
+# LinkedIn's bot checks, which bounce the login form back to /login) and --no-sandbox (Chrome's
+# "unsupported command-line flag" warning). Strip both; hide navigator.webdriver too.
+IGNORED_DEFAULT_ARGS = ["--enable-automation", "--no-sandbox"]
+LAUNCH_ARGS = ["--start-maximized", "--disable-blink-features=AutomationControlled"]
+# Signed system browsers first (Playwright's bundled Chromium is unsigned on Windows).
+BROWSER_CHANNELS = ("chrome", "msedge", None)
+NAVIGATION_TIMEOUT_MS = 60000
+
+
+def _launch_options(channel, ignore_default_args):
+    options = {
+        "user_data_dir": str(PROFILE_DIR),
+        "viewport": {"width": 1366, "height": 900},
+        "args": list(LAUNCH_ARGS),
+        "ignore_default_args": list(ignore_default_args),
+    }
+    if channel:
+        options["channel"] = channel
+    return options
+
+
 async def launch_context(playwright, headless=False):
-    """Open the persistent Chromium context. Returns (context, first_page)."""
-    context = await playwright.chromium.launch_persistent_context(
-        user_data_dir=str(PROFILE_DIR),
-        headless=headless,
-        viewport={"width": 1366, "height": 900},
-        args=["--start-maximized"],
-    )
-    page = context.pages[0] if context.pages else await context.new_page()
-    return context, page
+    """Open the persistent browser context on browser_profile/. Returns (context, first_page).
+
+    Tries signed Google Chrome, then Microsoft Edge, then Playwright's bundled Chromium, always
+    without the automation / --no-sandbox flags. Only if all of those fail (e.g. a restricted
+    container that needs --no-sandbox) is bundled Chromium retried with its default sandbox flag.
+    """
+    attempts = [(channel, IGNORED_DEFAULT_ARGS) for channel in BROWSER_CHANNELS]
+    attempts.append((None, ["--enable-automation"]))
+    error = None
+    for channel, ignored in attempts:
+        try:
+            context = await playwright.chromium.launch_persistent_context(
+                headless=headless, **_launch_options(channel, ignored))
+        except Exception as exc:  # noqa: BLE001 - fall back to the next available browser
+            error = exc
+            continue
+        context.set_default_navigation_timeout(NAVIGATION_TIMEOUT_MS)
+        page = context.pages[0] if context.pages else await context.new_page()
+        return context, page
+    raise error
+
+
+async def open_url(page, url, attempts=2, settle_ms=30000):
+    """Navigate without waiting for every slow script / tracker.
+
+    goto(wait_until="commit") returns once the server answered (retried on a timeout), then we
+    give the DOM up to `settle_ms` to load and carry on with whatever is there.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            await page.goto(url, wait_until="commit")
+            break
+        except PlaywrightTimeoutError:
+            if attempt == attempts:
+                raise
+            print(f"[browser] {url} timed out, retrying ({attempt}/{attempts - 1})", flush=True)
+    try:
+        await page.wait_for_load_state("domcontentloaded", timeout=settle_ms)
+    except PlaywrightTimeoutError:
+        pass
 
 
 SIGN_IN_PAGES = {
@@ -58,12 +115,82 @@ SIGN_IN_PAGES = {
 }
 
 
-async def open_sign_in_browser(on_status=None, timeout_s=1800, launch=None):
-    """Open the persistent profile on the LinkedIn + Naukri sign-in pages and wait for the user.
+def _browser_candidates():
+    """Installed Chrome / Edge executables, Chrome first (same order as BROWSER_CHANNELS)."""
+    if sys.platform.startswith("win"):
+        roots = [os.environ.get(name) for name in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")]
+        roots = [r for r in roots if r] or [r"C:\Program Files", r"C:\Program Files (x86)"]
+        chrome = [Path(r) / "Google" / "Chrome" / "Application" / "chrome.exe" for r in roots]
+        edge = [Path(r) / "Microsoft" / "Edge" / "Application" / "msedge.exe" for r in roots]
+        return [str(p) for p in chrome + edge]
+    if sys.platform == "darwin":
+        return ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"]
+    names = ["google-chrome", "google-chrome-stable", "microsoft-edge", "microsoft-edge-stable"]
+    return [found for found in (shutil.which(n) for n in names) if found]
 
-    The user signs in (cookies are saved in browser_profile/) and closes the window;
-    the browser is closed automatically after `timeout_s`. Never fills in credentials.
+
+def find_system_browser(candidates=None):
+    """Path of system Google Chrome (or else Microsoft Edge), or None."""
+    for path in _browser_candidates() if candidates is None else candidates:
+        if path and Path(path).is_file():
+            return path
+    return None
+
+
+def sign_in_command(executable, urls=None):
+    """A plain browser launch on browser_profile/: no Playwright / automation flags at all."""
+    return [executable, f"--user-data-dir={PROFILE_DIR}", "--no-first-run",
+            "--no-default-browser-check", "--new-window", *(urls or SIGN_IN_PAGES.values())]
+
+
+async def open_sign_in_browser(on_status=None, timeout_s=1800, launch=None, find_browser=None,
+                               popen=None):
+    """Open browser_profile/ on the LinkedIn + Naukri sign-in pages and wait until it is closed.
+
+    Uses the installed Chrome / Edge directly (no automation flags, so LinkedIn treats it as a
+    normal browser and keeps the sign-in); Playwright is only the fallback when neither is
+    installed. The user signs in (cookies are saved in browser_profile/) and closes the window;
+    it is closed automatically after `timeout_s`. Never fills in credentials.
     """
+    executable = (find_browser or find_system_browser)() if launch is None else None
+    if executable:
+        await _run_native_browser(executable, on_status, timeout_s, popen or subprocess.Popen)
+    else:
+        await _run_playwright_browser(on_status, timeout_s, launch)
+    await _notify(on_status, "browser_closed", "Sign-in browser closed. Your sign-ins are saved for future searches.")
+
+
+OPENED_MESSAGE = "Sign-in browser open: sign in to LinkedIn and Naukri, then close the window."
+
+
+async def _run_native_browser(executable, on_status, timeout_s, popen):
+    PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+    process = popen(sign_in_command(executable), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    await _notify(on_status, "browser_opened", OPENED_MESSAGE)
+    try:
+        await asyncio.to_thread(process.wait, timeout_s)
+    except subprocess.TimeoutExpired:
+        await _close_gracefully(process)
+
+
+async def _close_gracefully(process, grace_s=15):
+    """Ask the browser to close like the user clicking X (so cookies are flushed), else kill it."""
+    if sys.platform.startswith("win"):
+        try:   # taskkill without /F sends WM_CLOSE to the browser windows
+            subprocess.run(["taskkill", "/PID", str(process.pid)], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=False)
+        except OSError:
+            process.terminate()
+    else:
+        process.terminate()   # SIGTERM: Chrome / Edge shut down cleanly
+    try:
+        await asyncio.to_thread(process.wait, grace_s)
+    except subprocess.TimeoutExpired:
+        process.kill()
+
+
+async def _run_playwright_browser(on_status, timeout_s, launch):
     from playwright.async_api import async_playwright
 
     async with async_playwright() as playwright:
@@ -74,12 +201,11 @@ async def open_sign_in_browser(on_status=None, timeout_s=1800, launch=None):
             for index, (site, url) in enumerate(SIGN_IN_PAGES.items()):
                 tab = page if index == 0 else await context.new_page()
                 try:
-                    await tab.goto(url, wait_until="domcontentloaded")
+                    await tab.goto(url, wait_until="commit")
                 except Exception as exc:  # noqa: BLE001 - a slow site must not block the other tab
                     print(f"[{site}] could not open sign-in page: {exc}")
             await page.bring_to_front()
-            await _notify(on_status, "browser_opened",
-                          "Sign-in browser open: sign in to LinkedIn and Naukri, then close the window.")
+            await _notify(on_status, "browser_opened", OPENED_MESSAGE)
             try:
                 await asyncio.wait_for(closed.wait(), timeout_s)
             except asyncio.TimeoutError:
@@ -87,7 +213,6 @@ async def open_sign_in_browser(on_status=None, timeout_s=1800, launch=None):
         finally:
             if not closed.is_set():
                 await context.close()
-    await _notify(on_status, "browser_closed", "Sign-in browser closed. Your sign-ins are saved for future searches.")
 
 
 async def check_access(page, site="site"):

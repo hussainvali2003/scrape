@@ -5,7 +5,8 @@ A simple, local job-search portal. Upload your resume, click **Find Jobs**, and 
 and export to Excel.
 
 Everything runs on your computer: one Python process, a SQLite database (or MySQL), and a real Chromium window.
-No AI is needed, and nothing is sent to any service except the job sites themselves.
+No AI is needed, and nothing is sent to any service except the job sites themselves (unless you opt in to
+Gemini for resume parsing or poster OCR).
 
 ## Features
 
@@ -18,6 +19,10 @@ No AI is needed, and nothing is sent to any service except the job sites themsel
   a banner tells you and the search waits for you; checks are never bypassed.
 - **Job list**: filter by date, source, status, fit or keyword; mark jobs Applied / Skipped; read the job
   description with your skills highlighted; export the current view to Excel.
+- **Hiring Posts** (LinkedIn): collect recruiter posts that say "we are hiring" for your job titles, with the
+  email / phone / WhatsApp numbers separated into clean columns (also read from hiring-poster images when
+  Tesseract or a Gemini key is available). Mark posts Contacted / Skipped and export an agent-ready Excel
+  (`Hiring_Posts` sheet) or JSON file for cold-email or WhatsApp outreach tools.
 - **History**: every search with its settings and results.
 
 ## Quick start (One Command)
@@ -41,9 +46,9 @@ See **[SETUP.md](SETUP.md)** for manual steps, MySQL, and optional Gemini parsin
 ## Project layout
 
 ```text
-main.py              CLI: ui, scrape, export, status (+ apply, Step 2)
+main.py              CLI: ui, scrape, export, posts, export-posts, status (+ apply, Step 2)
 core/                database (stdlib sqlite3 / PyMySQL, no compiled extensions), storage, matcher, resume parser, browser helpers
-scrapers/            LinkedIn, Naukri, Google Jobs + shared run logic
+scrapers/            LinkedIn, Naukri, Google Jobs, LinkedIn hiring posts + shared run logic
 web/                 FastAPI server and the single-page UI (web/static/index.html)
 apply/               assisted apply (Step 2, CLI only; uses profile.json from profile.example.json)
 tests/               pytest suite (uses temporary databases and generated PDFs)

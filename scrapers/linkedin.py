@@ -19,7 +19,7 @@ from urllib.parse import quote, urlparse, parse_qs
 
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from core.browser import AccessRestricted, StopRequested, check_access
+from core.browser import AccessRestricted, StopRequested, check_access, open_url
 from core.matcher import evaluate_job, title_skip_reason
 from scrapers import ScrapeContext, human_pause, report_result
 
@@ -119,7 +119,7 @@ async def ensure_signed_in(page, ctx):
     if await is_signed_in(page):
         return
     if not is_auth_url(page.url):          # show the sign-in screen right away
-        await page.goto(LOGIN_URL, wait_until="domcontentloaded")
+        await open_url(page, LOGIN_URL)
     await ctx.emit("progress", f"[{SITE}] not signed in: waiting for you to sign in")
     await ctx.wait_for_user(page, SITE, "sign in to LinkedIn in the browser window "
                             "(complete any verification yourself)", lambda: is_signed_in(page))
@@ -128,10 +128,10 @@ async def ensure_signed_in(page, ctx):
 
 async def open_search(page, url, ctx):
     """Open a results URL; if LinkedIn sends us to a login/authwall page, sign in and retry."""
-    await page.goto(url, wait_until="domcontentloaded")
+    await open_url(page, url)
     if is_auth_url(page.url) or not await is_signed_in(page):
         await ensure_signed_in(page, ctx)
-        await page.goto(url, wait_until="domcontentloaded")
+        await open_url(page, url)
     await check_access(page, SITE)
 
 
