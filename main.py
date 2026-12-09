@@ -38,7 +38,7 @@ def cmd_scrape(args):
     engine = storage.connect()
     params = resolve_params(engine, {
         "total": args.total, "days": args.days, "exp": args.exp, "location": args.location,
-        "sources": args.sources, "queries": args.queries,
+        "sources": args.sources, "queries": args.queries, "work_mode": args.work_mode,
     })
     print(f"Scrape: total={params['total']} days={params['days']} exp<={params['exp']} "
           f"location={params['location']} sources={params['sources']}"
@@ -204,6 +204,8 @@ def build_parser():
     scrape.add_argument("--sources", nargs="+", choices=SOURCES,
                         help="Sources in run order (default: linkedin naukri google)")
     scrape.add_argument("--queries", nargs="+", help="Override the configured search queries")
+    scrape.add_argument("--work-mode", choices=("any", "remote", "hybrid", "onsite"),
+                        help="LinkedIn work mode filter (Google Jobs adds 'remote'); default: saved setting")
     scrape.add_argument("--dry-run", action="store_true", help="Scrape and print; write nothing")
     scrape.set_defaults(func=cmd_scrape)
 

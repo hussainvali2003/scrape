@@ -251,6 +251,7 @@ class MatchRules:
         boards = DEFAULT_IGNORED_GOOGLE_BOARDS if ignored_google_boards is None else ignored_google_boards
         self.ignored_google_boards = [b.strip().lower() for b in boards if b.strip()]
         self.skills = []
+        self.custom_skills = bool(skills)     # False: starter skills (no resume uploaded yet)
         for skill in DEFAULT_SKILLS if not skills else skills:
             pattern = skill.get("pattern") or keyword_pattern(skill["name"])
             try:

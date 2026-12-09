@@ -20,8 +20,9 @@ from urllib.parse import quote, urlparse, parse_qs
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from core.browser import AccessRestricted, StopRequested, check_access, open_url
-from core.matcher import evaluate_job, title_skip_reason
-from scrapers import ScrapeContext, human_pause, report_result
+from core.matcher import DEFAULT_RULES, evaluate_job, title_skip_reason
+from scrapers import ScrapeContext, SearchOptions, human_pause, report_result
+from scrapers.boolean_search import job_query_plan
 
 SITE = "LinkedIn"
 LOGIN_URL = "https://www.linkedin.com/login"
@@ -32,6 +33,7 @@ PAGINATION_LIST = 'ul[data-testid="pagination-controls-list"]'
 NEXT_BUTTON = 'button[data-testid="pagination-controls-next-button-visible"]'
 COMPANY_LINK = 'a[aria-label^="Company,"]'
 MAX_PAGES = 4
+WORK_MODES = {"onsite": "1", "remote": "2", "hybrid": "3"}     # LinkedIn f_WT values
 
 _CARDS_JS = r"""
 cards => cards.map(card => {
@@ -54,12 +56,28 @@ cards => cards.map(card => {
 
 
 def search_url(query, opts):
-    """LinkedIn search URL with date (f_TPR) and, for up to 3 years' experience, the
-    entry/associate level filter (f_E=2,3); mid/senior profiles search without it."""
+    """LinkedIn search URL: date (f_TPR), Most Recent first (sortBy=DD), optional work mode
+    (f_WT) and, for up to 3 years' experience, the entry/associate level filter (f_E=2,3)."""
     url = (f"https://www.linkedin.com/jobs/search/?keywords={quote(query)}"
-           f"&location={quote(opts.location)}&f_TPR=r{max(1, opts.days) * 86400}")
+           f"&location={quote(opts.location)}&f_TPR=r{max(1, opts.days) * 86400}&sortBy=DD")
     exp = getattr(opts, "exp", None)
-    return url + ("&f_E=2%2C3" if exp is None or exp <= 3 else "")
+    if exp is None or exp <= 3:
+        url += "&f_E=2%2C3"
+    work_mode = WORK_MODES.get((getattr(opts, "work_mode", "") or "").lower())
+    return url + (f"&f_WT={work_mode}" if work_mode else "")
+
+
+def build_boolean_job_queries(queries, opts, rules):
+    """Plain target titles -> batched LinkedIn Boolean queries (max 4 titles each, see boolean_search)."""
+    return [query for query, _, _ in job_query_plan(queries, opts, rules)]
+
+
+def search_plan(queries, opts, rules):
+    """[(query, fallback queries, label)]: Boolean batches, or the plain titles when Boolean is off."""
+    if not getattr(opts, "use_boolean", True):
+        return [(q, [], q) for q in queries]
+    plan = job_query_plan(queries, opts or SearchOptions(), rules or DEFAULT_RULES)
+    return [(query, fallbacks, " / ".join(titles)) for query, fallbacks, titles in plan]
 
 
 def job_view_url(job_id):
@@ -227,13 +245,19 @@ async def scrape_card(page, card, query, ctx):
 # QUERY LOOP
 # ============================================================
 
-async def scrape_query(page, ctx, query, limit):
-    """Scrape one query until `limit` relevant new jobs are saved. Returns that count."""
+async def scrape_query(page, ctx, query, limit, label=None, stats=None):
+    """Scrape one query until `limit` relevant new jobs are saved. Returns that count.
+
+    label: what to store as the job's search_query (the plain titles of a Boolean batch).
+    stats: optional dict, gets "first_page_cards" (0 -> the caller may try simpler queries).
+    """
     url = search_url(query, ctx.opts)
     await open_search(page, url, ctx)
     saved = 0
     for page_number in range(1, MAX_PAGES + 1):
         cards = await read_cards(page)
+        if page_number == 1 and stats is not None:
+            stats["first_page_cards"] = len(cards)
         todo = []
         for card in cards:
             reason = card_skip_reason(ctx, card)
@@ -241,8 +265,8 @@ async def scrape_query(page, ctx, query, limit):
                 print(f"  skip: {card['title'][:60]} [{reason}]")
             else:
                 todo.append(card)
-        print(f"[{SITE}] {query!r} page {page_number}: {len(cards)} cards, {len(todo)} to open")
-        await ctx.emit("progress", f"[{SITE}] '{query}' page {page_number}: {len(cards)} cards, "
+        print(f"[{SITE}] {label or query!r} page {page_number}: {len(cards)} cards, {len(todo)} to open")
+        await ctx.emit("progress", f"[{SITE}] '{label or query}' page {page_number}: {len(cards)} cards, "
                                    f"{len(todo)} to open")
 
         for card in todo:
@@ -250,7 +274,7 @@ async def scrape_query(page, ctx, query, limit):
                 return saved
             print(f"\n[{SITE}] {card['title']} | {card['company']} | {card['location']}")
             try:
-                job = await scrape_card(page, card, query, ctx)
+                job = await scrape_card(page, card, (label or query)[:255], ctx)
             except AccessRestricted as error:
                 if is_auth_url(page.url) or not await is_signed_in(page):   # signed out mid-run
                     await open_search(page, url, ctx)
@@ -286,13 +310,13 @@ async def scrape(page, ctx, queries, limit):
         await ctx.emit("error", f"[{SITE}] skipped: not signed in. Use Setup & Resume -> "
                                 "Open Browser to Sign In, then search again.")
         return 0
-    for query in queries:
-        if total >= limit or ctx.stopped():
-            break
+
+    async def run_one(query, label, stats=None):
+        """One query, errors contained. Returns (saved, stop_everything)."""
         try:
-            total += await scrape_query(page, ctx, query, limit - total)
+            return await scrape_query(page, ctx, query, limit - total, label, stats), False
         except StopRequested:
-            break
+            return 0, True
         except AccessRestricted as error:
             if is_auth_url(page.url) or not await is_signed_in(page):
                 await ensure_signed_in(page, ctx)
@@ -300,6 +324,33 @@ async def scrape(page, ctx, queries, limit):
                 await ctx.wait_until_clear(page, SITE, error)
         except Exception as error:  # noqa: BLE001 - one query failing must not stop the others
             print(f"[{SITE}] query {query!r} stopped with error: {error}")
-            await ctx.emit("error", f"[{SITE}] query '{query}' stopped: {error}")
+            await ctx.emit("error", f"[{SITE}] query '{label}' stopped: {error}")
+        return 0, False
+
+    plan = search_plan(queries, getattr(ctx, "opts", None), getattr(ctx, "rules", None))
+    for query, fallbacks, label in plan:
+        if total >= limit or ctx.stopped():
+            break
+        if query != label:
+            print(f"[{SITE}] Boolean search for {label}: {query}")
+        stats = {}
+        got, stop = await run_one(query, label, stats)
+        total += got
+        if stop:
+            break
+        fallbacks = [f for f in fallbacks if f != query]
+        if stats.get("first_page_cards") == 0 and fallbacks:      # combined search found nothing
+            print(f"[{SITE}] no results for the combined search: trying {len(fallbacks)} title(s) one by one")
+            await ctx.emit("progress", f"[{SITE}] no results for '{label}' together: "
+                                       f"searching {len(fallbacks)} title(s) one by one")
+            for fallback in fallbacks:
+                if total >= limit or ctx.stopped():
+                    break
+                got, stop = await run_one(fallback, fallback.replace('"', ""))
+                total += got
+                if stop:
+                    break
+            if stop:
+                break
     print(f"[{SITE}] relevant new jobs: {total}")
     return total

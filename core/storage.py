@@ -48,6 +48,8 @@ STARTER_SEARCH = {
     "sources": ["linkedin", "naukri", "google"],
     "allow_intern": False,
     "strict_experience": False,        # True: hide jobs that don't state their experience requirement
+    "work_mode": "",                   # "" any, "remote", "hybrid", "onsite"
+    "linkedin_boolean": True,          # LinkedIn: search your titles as batched Boolean queries
 }
 
 APPLY_STATUSES = ("NEW", "APPLIED", "SKIPPED", "FAILED", "FILTERED")

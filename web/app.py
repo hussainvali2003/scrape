@@ -216,6 +216,9 @@ def _validate_config(key, value):
             raise ValueError("queries must be a list")
         if not isinstance(value.get("strict_experience", False), bool):
             raise ValueError("strict_experience must be true or false")
+        if not isinstance(value.get("linkedin_boolean", True), bool):
+            raise ValueError("linkedin_boolean must be true or false")
+        value["work_mode"] = runner.normalize_work_mode(value.get("work_mode", ""))
         for name in ("total_jobs", "freshness_days", "max_experience_years"):
             if not isinstance(value.get(name), int) or value[name] < (0 if name == "max_experience_years" else 1):
                 raise ValueError(f"{name} must be a whole number")
@@ -257,6 +260,7 @@ class ScrapeRequest(BaseModel):
     exp: int | None = None
     location: str | None = None
     queries: list[str] | None = None
+    work_mode: str | None = None        # "any" / "remote" / "hybrid" / "onsite" ("" or None = saved setting)
 
 
 # ============================================================

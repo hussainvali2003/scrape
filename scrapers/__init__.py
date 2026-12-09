@@ -21,6 +21,8 @@ class SearchOptions:
     location: str = "India"
     allow_intern: bool = False
     strict_experience: bool = False      # only jobs that state a fitting experience range count
+    work_mode: str = ""                  # "" any, "remote", "hybrid", "onsite" (LinkedIn f_WT, Google "remote")
+    use_boolean: bool = True             # LinkedIn: batched Boolean queries built from your titles
 
 
 @dataclass

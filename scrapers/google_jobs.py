@@ -90,7 +90,8 @@ def date_phrase(days):
 
 
 def search_url(query, opts):
-    q = f"{query} jobs in {opts.location} {date_phrase(opts.days)}"
+    remote = " remote" if (getattr(opts, "work_mode", "") or "").lower() == "remote" else ""
+    q = f"{query}{remote} jobs in {opts.location} {date_phrase(opts.days)}"
     return f"https://www.google.com/search?q={quote_plus(q)}&udm=8"
 
 

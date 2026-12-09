@@ -24,8 +24,10 @@ from urllib.parse import quote
 from core.browser import BLOCK_URLS, AccessRestricted, StopRequested, has_captcha, open_url
 from core.contacts import (OCR_SKIPPED, detect_post_role, extract_contacts, is_hiring_post, needs_ocr,
                            ocr_available, ocr_image_bytes)
-from core.matcher import classify_experience, match_resume, title_skip_reason
+from core.matcher import DEFAULT_RULES, classify_experience, match_resume, title_skip_reason
 from core.storage import make_post_key, save_post
+from scrapers import SearchOptions
+from scrapers.boolean_search import is_boolean, post_query_plan
 from scrapers.linkedin import ensure_signed_in, is_auth_url, is_signed_in
 
 SITE = "LinkedIn Posts"
@@ -96,9 +98,22 @@ _DEGREE = re.compile(r"^\s*[•·]?\s*(?:1st|2nd|3rd\+?|following|follow)\b", re
 # ============================================================
 
 def hiring_keywords(query):
-    """'Java Developer' -> 'Java Developer hiring' (kept as is if it already says hiring)."""
+    """'Java Developer' -> 'Java Developer hiring' (kept as is if it already says hiring or is Boolean)."""
     query = (query or "").strip()
-    return query if "hiring" in query.lower() else f"{query} hiring"
+    return query if "hiring" in query.lower() or is_boolean(query) else f"{query} hiring"
+
+
+def build_boolean_post_queries(queries, opts, rules=None):
+    """Plain target titles -> batched Boolean hiring-post queries (max 4 titles each, see boolean_search)."""
+    return [query for query, _, _ in post_query_plan(queries, opts, rules or DEFAULT_RULES)]
+
+
+def search_plan(queries, opts, rules):
+    """[(query, fallback queries, label)]: Boolean batches, or the plain titles when Boolean is off."""
+    if not getattr(opts, "use_boolean", True):
+        return [(q, [], q) for q in queries]
+    return [(query, fallbacks, " / ".join(titles))
+            for query, fallbacks, titles in post_query_plan(queries, opts or SearchOptions(), rules or DEFAULT_RULES)]
 
 
 def search_url(query, days=1):
@@ -327,13 +342,22 @@ async def report(ctx, post, relevant):
                    f"({contacts})", saved=ctx.saved, filtered=ctx.filtered)
 
 
-async def scrape_query(page, ctx, query, limit, targets=()):
-    """Collect hiring posts for one query until `limit` NEW posts are saved. Returns that count."""
+async def scrape_query(page, ctx, query, limit, targets=(), label=None, stats=None):
+    """Collect hiring posts for one query until `limit` NEW posts are saved. Returns that count.
+
+    label: what to store / show as the search query (the plain titles of a Boolean batch).
+    stats: optional dict, gets "first_page_cards" (0 -> the caller may try simpler queries).
+    """
     url = search_url(query, ctx.opts.days)
-    if not await open_results(page, url, ctx):
+    name = label or hiring_keywords(query)
+    found = await open_results(page, url, ctx)
+    if stats is not None:
+        stats["first_page_cards"] = 1 if found else 0
+    if not found:
         print(f"[{SITE}] {query!r}: no posts found")
-        await ctx.emit("progress", f"[{SITE}] '{hiring_keywords(query)}': no posts found")
+        await ctx.emit("progress", f"[{SITE}] '{name}': no posts found")
         return 0
+    query = (label or query)[:255]
     saved, done, idle = 0, set(), 0
     for _ in range(MAX_SCROLLS + 1):
         if saved >= limit or ctx.stopped():
@@ -358,7 +382,7 @@ async def scrape_query(page, ctx, query, limit, targets=()):
             await report(ctx, post, relevant)
             await human_delay()
         print(f"[{SITE}] {query!r}: {len(cards)} new cards, {fresh} not seen before, {saved}/{limit} saved")
-        await ctx.emit("progress", f"[{SITE}] '{hiring_keywords(query)}': {len(done)} posts read, "
+        await ctx.emit("progress", f"[{SITE}] '{name}': {len(done)} posts read, "
                                    f"{saved} saved for this query")
         idle = 0 if cards else idle + 1
         if saved >= limit or ctx.stopped() or idle >= 3:     # 3 scrolls without new cards: end of results
@@ -381,14 +405,14 @@ async def scrape(page, ctx, queries, limit):
         await ctx.emit("error", f"[{SITE}] skipped: not signed in. Use Setup & Resume -> "
                                 "Open Browser to Sign In, then search again.")
         return 0
-    targets = [q for q in queries if "hiring" not in q.lower()]
-    for query in queries:
-        if total >= limit or ctx.stopped():
-            break
+    targets = [q for q in queries if "hiring" not in q.lower() and not is_boolean(q)]
+
+    async def run_one(query, label, stats=None):
+        """One query, errors contained. Returns (saved, stop_everything)."""
         try:
-            total += await scrape_query(page, ctx, query, limit - total, targets)
+            return await scrape_query(page, ctx, query, limit - total, targets, label, stats), False
         except StopRequested:
-            break
+            return 0, True
         except AccessRestricted as error:
             if is_auth_url(page.url) or not await is_signed_in(page):
                 await ensure_signed_in(page, ctx)
@@ -397,6 +421,32 @@ async def scrape(page, ctx, queries, limit):
                                         lambda: _access_clear(page))
         except Exception as error:  # noqa: BLE001 - one query failing must not stop the others
             print(f"[{SITE}] query {query!r} stopped with error: {error}")
-            await ctx.emit("error", f"[{SITE}] query '{query}' stopped: {error}")
+            await ctx.emit("error", f"[{SITE}] query '{label}' stopped: {error}")
+        return 0, False
+
+    plan = search_plan(queries, getattr(ctx, "opts", None), getattr(ctx, "rules", None))
+    for query, fallbacks, label in plan:
+        if total >= limit or ctx.stopped():
+            break
+        if query != label:
+            print(f"[{SITE}] Boolean search for {label}: {query}")
+        stats = {}
+        got, stop = await run_one(query, None if query == label else label, stats)
+        total += got
+        if stop:
+            break
+        fallbacks = [f for f in fallbacks if f != query]
+        if stats.get("first_page_cards") == 0 and fallbacks:       # combined search found nothing
+            await ctx.emit("progress", f"[{SITE}] no posts for '{label}' together: "
+                                       f"searching {len(fallbacks)} title(s) one by one")
+            for fallback in fallbacks:
+                if total >= limit or ctx.stopped():
+                    break
+                got, stop = await run_one(fallback, fallback.replace('"', ""))
+                total += got
+                if stop:
+                    break
+            if stop:
+                break
     print(f"[{SITE}] new hiring posts saved: {total}")
     return total

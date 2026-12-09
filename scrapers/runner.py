@@ -16,6 +16,23 @@ from core import storage
 from scrapers import ScrapeContext, SearchOptions
 
 SOURCES = ("linkedin", "naukri", "google")
+WORK_MODES = ("", "remote", "hybrid", "onsite")
+
+
+def normalize_work_mode(value):
+    """'' / 'any' -> '' ; 'Remote' -> 'remote' ; 'on-site' -> 'onsite'. Raises on anything else."""
+    mode = str(value or "").strip().lower().replace("-", "").replace(" ", "")
+    mode = "" if mode == "any" else mode
+    if mode not in WORK_MODES:
+        raise ValueError("Work mode must be Any, Remote, Hybrid or On-site")
+    return mode
+
+
+def search_options(params, location=None):
+    """SearchOptions for a run from resolved params."""
+    return SearchOptions(params["days"], params["exp"], params.get("location", "") if location is None else location,
+                         params.get("allow_intern", False), bool(params.get("strict_experience", False)),
+                         params.get("work_mode", ""), bool(params.get("linkedin_boolean", True)))
 
 
 def next_quota(total, n_sources, index, collected):
@@ -40,8 +57,12 @@ def resolve_params(engine, overrides=None):
         "location": search.get("location", "India"),
         "allow_intern": search.get("allow_intern", False),
         "strict_experience": search.get("strict_experience", False),
+        "work_mode": search.get("work_mode", ""),
+        "linkedin_boolean": search.get("linkedin_boolean", True),
     }
     params.update(overrides)
+    params["work_mode"] = normalize_work_mode(params["work_mode"])
+    params["linkedin_boolean"] = bool(params["linkedin_boolean"])
     params["sources"] = [s for s in params["sources"] if s in SOURCES]
     params["queries"] = [q.strip() for q in params["queries"] if q and q.strip()]
     params["total"], params["days"], params["exp"] = (int(params["total"]), int(params["days"]),
@@ -70,9 +91,7 @@ async def run_scrape(engine, params, on_status=None, stop_event=None, dry_run=Fa
 
     launch = launch or launch_context
     ctx = ScrapeContext(
-        engine=engine, opts=SearchOptions(params["days"], params["exp"], params["location"],
-                                          params.get("allow_intern", False),
-                                          bool(params.get("strict_experience", False))),
+        engine=engine, opts=search_options(params),
         rules=storage.load_rules(engine, params.get("allow_intern")), seen=storage.SeenCache.load(engine),
         dry_run=dry_run, stop_event=stop_event, on_status=on_status)
     if not dry_run:
@@ -127,6 +146,12 @@ async def run_scrape(engine, params, on_status=None, stop_event=None, dry_run=Fa
 POSTS_DEFAULT_TOTAL = 30
 
 
+def _stored_boolean_setting(engine):
+    """The "Use LinkedIn Boolean search" setting (default on)."""
+    search = storage.get_config(engine, "search", {}) if engine is not None else {}
+    return bool((search or {}).get("linkedin_boolean", True))
+
+
 def resolve_posts_params(engine, overrides=None):
     """Posts run parameters: your target titles (searched as "<title> hiring"), max posts, freshness."""
     search = storage.get_config(engine, "search", {}) if engine is not None else {}
@@ -160,8 +185,8 @@ async def run_posts_scrape(engine, params, on_status=None, stop_event=None, dry_
 
     launch = launch or launch_context
     ctx = ScrapeContext(
-        engine=engine, opts=SearchOptions(params["days"], params["exp"], "", params.get("allow_intern", False),
-                                          bool(params.get("strict_experience", False))),
+        engine=engine, opts=search_options(
+            {"linkedin_boolean": _stored_boolean_setting(engine), **params}, location=""),
         rules=storage.load_rules(engine, params.get("allow_intern")), seen=storage.SeenPosts.load(engine),
         dry_run=dry_run, stop_event=stop_event, on_status=on_status)
     if not dry_run:

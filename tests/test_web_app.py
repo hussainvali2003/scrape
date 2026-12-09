@@ -293,3 +293,29 @@ def test_strict_experience_setting_hides_unstated_experience(client):
     assert client.get("/api/export").headers["x-row-count"] == "1"
     bad = client.put("/api/config/search", json={"value": {**search, "strict_experience": "yes"}})
     assert bad.status_code == 400
+
+
+def test_work_mode_and_linkedin_boolean_settings(client):
+    with_queries(client)
+    search = client.get("/api/config").json()["search"]
+    assert search["work_mode"] == "" and search["linkedin_boolean"] is True
+    saved = {**search, "work_mode": "Remote", "linkedin_boolean": False}
+    assert client.put("/api/config/search", json={"value": saved}).status_code == 200
+    search = client.get("/api/config").json()["search"]
+    assert search["work_mode"] == "remote" and search["linkedin_boolean"] is False      # normalized
+    bad = client.put("/api/config/search", json={"value": {**search, "work_mode": "moon"}})
+    assert bad.status_code == 400 and "Work mode" in bad.json()["detail"]
+    assert client.put("/api/config/search", json={"value": {**search, "linkedin_boolean": "yes"}}).status_code == 400
+
+    res = client.post("/api/scrape", json={"sources": ["naukri"], "total": 2, "work_mode": "hybrid"})
+    assert res.status_code == 200 and res.json()["params"]["work_mode"] == "hybrid"
+    _wait_for_thread(client.manager)
+    res = client.post("/api/scrape", json={"sources": ["naukri"], "total": 2, "work_mode": "any"})
+    assert res.json()["params"]["work_mode"] == "" and res.json()["params"]["linkedin_boolean"] is False
+    _wait_for_thread(client.manager)
+
+
+def test_ui_has_work_mode_and_boolean_controls(client):
+    html = client.get("/").text
+    for element in ('id="sWorkMode"', 'id="cWorkMode"', 'id="cBoolean"', "Use LinkedIn Boolean search"):
+        assert element in html

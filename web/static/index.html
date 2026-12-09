@@ -416,9 +416,11 @@
       <span class="flex-1 min-w-[220px]">No job titles to search for yet. Upload your resume to detect them automatically, or type titles under <b>More options</b>.</span>
       <button id="goSetup2" class="btn btn-primary btn-sm" data-goto="setup">Go to Setup &amp; Resume<i data-icon="arrow-right"></i></button>
     </div>
-    <div id="moreOpts" class="hidden mt-4 pt-4 bt grid sm:grid-cols-4 gap-3">
+    <div id="moreOpts" class="hidden mt-4 pt-4 bt grid sm:grid-cols-2 lg:grid-cols-5 gap-3">
       <label><span class="lbl">Max experience (yrs)</span><input id="sExp" type="number" min="0" max="30" class="field w-full mono"></label>
       <label><span class="lbl">Location</span><input id="sLoc" class="field w-full"></label>
+      <label><span class="lbl">Work mode</span>
+        <select id="sWorkMode" class="field w-full"><option value="any">Any</option><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="onsite">On-site</option></select></label>
       <label class="sm:col-span-2"><span class="lbl">Custom job titles for this run (comma-separated)</span>
         <input id="sQueries" class="field w-full" placeholder="Leave empty to use your saved titles"></label>
     </div>
@@ -607,6 +609,8 @@
           <label><span class="lbl">Posted within</span>
             <select id="cDays" class="field w-full"><option value="1">Past 24h</option><option value="3">3 days</option><option value="7">7 days</option></select></label>
           <label><span class="lbl">Jobs per search</span><input id="cTotal" type="number" min="1" class="field w-full mono"></label>
+          <label class="col-span-2"><span class="lbl">Work mode</span>
+            <select id="cWorkMode" class="field w-full"><option value="">Any</option><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="onsite">On-site</option></select></label>
         </div>
         <div class="mt-4"><span class="lbl">Default sources</span>
           <div class="flex flex-wrap gap-1.5">
@@ -638,6 +642,12 @@
     <div class="px-5 pb-5 pt-5 grid lg:grid-cols-2 gap-6 bt">
       <div class="space-y-5" id="filterEditors"></div>
       <div class="space-y-5">
+        <div class="rounded-xl p-4" style="border:1px solid var(--border);background:var(--surface-2)">
+          <div class="tx font-semibold text-[13px] flex items-center gap-2"><i data-icon="search" class="acc"></i>LinkedIn search</div>
+          <label class="check mt-2.5"><input type="checkbox" id="cBoolean">Use LinkedIn Boolean search</label>
+          <p class="mut text-[12px] mt-1.5 leading-relaxed">Searches up to 4 of your job titles at once with <code>"quotes"</code>, <code>OR</code> and <code>NOT</code>
+            (e.g. leaving out Senior titles when you have up to 3 years). Built from your resume each time; your saved titles stay plain for Naukri and Google Jobs.</p>
+        </div>
         <div class="rounded-xl p-4" style="border:1px solid var(--border);background:var(--surface-2)">
           <div class="tx font-semibold text-[13px] flex items-center gap-2"><i data-icon="sparkles" class="acc"></i>AI resume parsing (optional)</div>
           <label class="check mt-2.5"><input type="checkbox" id="useAi">Also use Gemini when I upload a resume</label>
@@ -1180,7 +1190,7 @@ $("#runBtn").onclick = async () => {
   const queries = csv($("#sQueries").value);
   const body = { sources: $$(".src:checked").map(c => c.value), total: +$("#sTotal").value, days: +$("#sDays").value,
                  exp: $("#sExp").value === "" ? null : +$("#sExp").value, location: $("#sLoc").value.trim() || null,
-                 queries: queries.length ? queries : null };
+                 queries: queries.length ? queries : null, work_mode: $("#sWorkMode").value };
   if (!body.sources.length) return toast("Pick at least one source", false);
   try {
     await api("/api/scrape", jsonOpts("POST", body));
@@ -1415,6 +1425,8 @@ async function loadConfig() {
   $("#cDays").value = String([1, 3, 7].includes(s.freshness_days) ? s.freshness_days : 1);
   $$(".csrc").forEach(x => x.checked = s.sources.includes(x.value));
   $("#cStrict").checked = !!s.strict_experience;
+  $("#cWorkMode").value = s.work_mode || "";
+  $("#cBoolean").checked = s.linkedin_boolean !== false;
   updateRunAvailability();
   $("#filterEditors").innerHTML = FILTERS.map(([key, label, hint]) => `<div>
       <div class="tx font-semibold text-[13px]">${label}</div><p class="faint text-[12px] mt-0.5 mb-2">${hint}</p>
@@ -1464,10 +1476,15 @@ $("#addQuery").onclick = () => {
   saveConfig("search", state.config.search, "Job titles").then(() => { applySearchDefaults(); loadPostsMeta().catch(() => {}); });
 };
 $("#newQuery").onkeydown = (e) => { if (e.key === "Enter") $("#addQuery").click(); };
+$("#cBoolean").onchange = async () => {
+  const on = $("#cBoolean").checked;
+  const ok = await saveConfig("search", { ...state.config.search, linkedin_boolean: on }, "LinkedIn Boolean search setting", false);
+  if (ok) state.config.search.linkedin_boolean = on; else $("#cBoolean").checked = !on;
+};
 $("#saveSearch").onclick = async () => {
   const ok = await saveConfig("search", { ...state.config.search, location: $("#cLoc").value.trim(), max_experience_years: +$("#cExp").value,
     freshness_days: +$("#cDays").value, total_jobs: +$("#cTotal").value, sources: $$(".csrc:checked").map(x => x.value),
-    strict_experience: $("#cStrict").checked }, "Preferences");
+    strict_experience: $("#cStrict").checked, work_mode: $("#cWorkMode").value }, "Preferences");
   if (ok) { applySearchDefaults(); refilter(); loadMeta().catch(() => {}); }
 };
 
@@ -1526,7 +1543,7 @@ $("#refreshRuns").onclick = () => loadRuns().catch(fail);
 async function applySearchDefaults() {
   const s = (state.config || await api("/api/config")).search;
   $("#sTotal").value = s.total_jobs; $("#sDays").value = String([1, 3, 7].includes(s.freshness_days) ? s.freshness_days : 1);
-  $("#sExp").value = s.max_experience_years; $("#sLoc").value = s.location;
+  $("#sExp").value = s.max_experience_years; $("#sLoc").value = s.location; $("#sWorkMode").value = s.work_mode || "any";
   $("#sQueries").placeholder = s.queries.length ? `Saved titles: ${s.queries.join(", ")}` : "e.g. Java Developer, SAP SD Consultant";
   $$(".src").forEach(c => c.checked = s.sources.includes(c.value));
   updateRunAvailability();

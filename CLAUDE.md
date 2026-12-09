@@ -354,3 +354,57 @@ Redesign the UI to feel like a **modern, calm, easy-to-use job board** instead o
 
 ### Verification
 - Run `node --check` on the inline `<script>`, run `python -m pytest -p no:cacheprovider` (confirming all 433+ tests pass), and inspect the rendered UI in headless Chromium across desktop & mobile viewports, Light & Dark modes, all 4 tabs, filters, and detail drawer with zero console/JS errors.
+
+---
+
+## 14. LinkedIn Boolean Search Optimization (Dynamic Person-to-Person — Jobs & Hiring Posts)
+
+1. **Goal**:
+   - Speed up LinkedIn scraping (2–3x fewer wasted clicks & scrolls) and dramatically improve result precision for **every candidate profile** (Junior/Fresher `0–2 yrs`, Mid `3–4 yrs`, Senior/Lead `5+ yrs`; Java, SAP SD/FICO, QA, Data, Frontend, DevOps, etc.) using LinkedIn's official Boolean syntax (`" "`, UPPERCASE `AND` / `OR` / `NOT`, `( )`).
+   - **Zero hardcoding**: Every query must be generated dynamically from the active user's parsed resume, `MatchRules` (`primary` skills, `skip_title`), `SearchOptions` (`queries`, `exp`, `allow_intern`, `work_mode`), and stored as clean plain titles in `search.queries` so **Naukri**, **Google Jobs**, and `detect_post_role()` continue working accurately.
+
+2. **Strict LinkedIn Boolean Syntax Rules**:
+   - Use **straight** double quotes `"..."`, UPPERCASE `AND`, `OR`, `NOT`, and parentheses `( )`.
+   - Never use `*`, `+`, `-`, `{ }`, `[ ]`, curly quotes, or lowercase operators (`and`/`or`/`not`).
+   - Keep each generated query compact (max **4** `OR` titles per batch, max **8** `NOT` terms) so LinkedIn executes cleanly without truncating.
+   - **Batching (never drop titles 5–6)**: If the user has more than 4 target titles (e.g. 5–6 titles), split them into consecutive batches of up to 4 titles per Boolean query rather than discarding extras.
+   - **Passthrough rule**: If an input query string already contains `"`, ` AND `, ` OR `, or ` NOT `, pass it straight through untouched.
+
+3. **Dynamic Person-to-Person Query Construction**:
+   - **Core-skill pairing for generic titles**: Inspect each target title against the candidate's #1 core skill (`rules.primary[0]`, if present). If a title is generic and doesn't already contain that core skill or domain token (e.g. `"Backend Developer"` for a Java profile, `"Functional Consultant"` for an SAP SD profile, or `"Data Analyst"` when SQL/Power BI is top), pair them inside the OR group as `("Backend Developer" AND "Java")` or `("Functional Consultant" AND "SAP SD")`. If the title already names the core skill (e.g. `"Java Developer"`, `"SAP SD Consultant"`, `"QA Automation Engineer"`), keep it as `"<Title>"`.
+   - **Dynamic `NOT (...)` exclusions derived from `rules.skip_title` & `opts.exp` (no hardcoded Junior-only bias)**:
+     - Pull concise exclusion words dynamically from the active user's `rules.skip_title` (and `opts.exp`):
+       - **Junior/Mid (`opts.exp <= 3`)**: `rules.skip_title` naturally excludes senior keywords (`Senior`, `Sr`, `Lead`, `Architect`, `Principal`, `Staff`, `Manager`, plus `Intern` when `not opts.allow_intern`).
+       - **Senior/Lead (`opts.exp >= 4`)**: Setup already strips `senior`/`sr`/`lead` from `skip_title`, so they are NEVER excluded; instead, when `opts.exp >= 5` and `not opts.allow_intern`, exclude junior noise (`Intern`, `Fresher`, `Trainee`) unless present in `queries`.
+       - **Title safety check**: Never include any exclusion word in `NOT (...)` if that word appears in any of the candidate's own target `queries` (e.g., `"QA Lead"` never excludes `Lead`; `"Engineering Manager"` never excludes `Manager`; `"Java Intern"` never excludes `Intern`).
+     - Cap `NOT (...)` at the top 8 distinct clean words.
+
+4. **LinkedIn Jobs (`scrapers/linkedin.py`)**:
+   - **`build_boolean_job_queries(queries, opts, rules)`**:
+     - Builds batched Boolean strings of up to 4 titles (with dynamic core-skill pairing where needed) + dynamic `NOT (...)`.
+     - Example (Junior Java, `exp=2`): `("Java Backend Developer" OR "Spring Boot Developer" OR ("Backend Developer" AND "Java")) NOT (Senior OR Sr OR Lead OR Architect OR Principal OR Staff OR Manager OR Intern)`.
+     - Example (Senior SAP SD, `exp=6`): `("SAP SD Consultant" OR "SAP SD Lead" OR ("Functional Consultant" AND "SAP SD")) NOT (Intern OR Fresher OR Trainee)`.
+   - **URL improvements (`search_url`)**:
+     - Include `&sortBy=DD` (Most Recent first) so newest postings load on page 1.
+     - Optional `work_mode` (`""` = Any, `"onsite"` -> `f_WT=1`, `"remote"` -> `f_WT=2`, `"hybrid"` -> `f_WT=3`) when configured.
+   - **Automatic fallback**: If a combined Boolean query returns `0` cards on page 1, automatically fall back to running individual quoted titles (`"<Title>"`, paired with `"<primary_skill>"` only if needed) so niche/regional roles never return empty.
+
+5. **LinkedIn Hiring Posts (`scrapers/linkedin_posts.py`)**:
+   - **`build_boolean_post_queries(queries, opts, rules)`**:
+     - Group up to 4 titles (with dynamic core-skill pairing if a title is generic).
+     - Require hiring/contact intent: `AND ("we are hiring" OR "hiring" OR "send cv" OR "share resume" OR "email" OR "gmail")`.
+     - Dynamically exclude job-seeker chatter plus the user's dynamic `NOT` terms (respecting `opts.exp` and target `queries`): `NOT ("open to work" OR "seeking job" OR "looking for job" OR <dynamic exclusions>)` (keeping total terms compact).
+   - **Automatic fallback**: If a combined Boolean post query returns `0` cards, fall back to individual `"{title}" hiring` queries.
+
+6. **Minimal UI / Config Support (`web/app.py`, `web/static/index.html`, `scrapers/runner.py`)**:
+   - Add optional `work_mode` (`Any` / `Remote` / `Hybrid` / `On-site`) in Search Preferences & `More options` on the Jobs tab (also append `"remote"` on Google Jobs when `work_mode == "remote"`), plus an optional `Use LinkedIn Boolean search` toggle (default `true`) in Advanced Settings.
+   - Keep `Naukri` and `Google Jobs` using clean plain `queries`.
+
+7. **Verification**:
+   - Add pytest tests verifying multi-persona behavior:
+     - Junior Java (`exp=2`, excludes senior + intern),
+     - Senior SAP SD (`exp=6`, keeps Senior/Lead, excludes Intern/Fresher/Trainee, pairs generic `"Functional Consultant"` with `"SAP SD"`),
+     - QA Lead (`exp=5`, keeps `Lead`, does not exclude `Lead`),
+     - 5–6 titles split cleanly into 2 batches without dropping any title,
+     - Strict uppercase Boolean syntax, custom Boolean passthrough, `sortBy=DD` and `f_WT` URL params, and 0-card fallback on both Jobs and Hiring Posts.
+   - Run `python -m py_compile`, `python -m pytest -p no:cacheprovider`, and `node --check`. Keep local `output/` / `uploads/` / `browser_profile/` untouched.
